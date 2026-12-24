@@ -399,7 +399,7 @@ export async function placeBidAtomic(params: {
       }
 
       const auction = auctionSnap.data() as Auction;
-      const team = teamSnap.data() as Team;
+      const team: Team = { id: teamSnap.id, ...(teamSnap.data() as Omit<Team, 'id'>) };
       const settings = settingsSnap.data() as AuctionSettings;
 
       const playerId = auction.currentPlayerId || '';
@@ -412,7 +412,7 @@ export async function placeBidAtomic(params: {
       if (!playerSnap.exists()) {
         throw new Error('Active player record could not be found.');
       }
-      const player = playerSnap.data() as Player;
+      const player: Player = { id: playerSnap.id, ...(playerSnap.data() as Omit<Player, 'id'>) };
 
       const { nextBidPaise, incrementPaise } = getNextValidBidPaise(
         auction.bidCount || 0,
@@ -657,8 +657,8 @@ export async function markPlayerSoldAtomic(params: {
       if (!playerSnap.exists()) throw new Error('Player record missing.');
       if (!teamSnap.exists()) throw new Error('Winning team record missing.');
 
-      const player = playerSnap.data() as Player;
-      const team = teamSnap.data() as Team;
+      const player: Player = { id: playerSnap.id, ...(playerSnap.data() as Omit<Player, 'id'>) };
+      const team: Team = { id: teamSnap.id, ...(teamSnap.data() as Omit<Team, 'id'>) };
 
       if (player.auctionStatus === 'Sold') {
         throw new Error('This player has already been marked SOLD.');
@@ -792,7 +792,7 @@ export async function markPlayerUnsoldAtomic(tournamentId: string): Promise<{ ok
       const playerRef = doc(db, 'players', playerId);
       const playerSnap = await tx.get(playerRef);
       if (!playerSnap.exists()) throw new Error('Player not found.');
-      const player = playerSnap.data() as Player;
+      const player: Player = { id: playerSnap.id, ...(playerSnap.data() as Omit<Player, 'id'>) };
       if (player.auctionStatus === 'Sold') {
         throw new Error('Cannot mark a sold player as unsold.');
       }
@@ -944,8 +944,8 @@ export async function undoLastSaleAtomic(tournamentId: string): Promise<{ ok: bo
       if (!playerSnap.exists() || !teamSnap.exists()) {
         throw new Error('Referenced player or team no longer exists.');
       }
-      const player = playerSnap.data() as Player;
-      const team = teamSnap.data() as Team;
+      const player: Player = { id: playerSnap.id, ...(playerSnap.data() as Omit<Player, 'id'>) };
+      const team: Team = { id: teamSnap.id, ...(teamSnap.data() as Omit<Team, 'id'>) };
 
       const restoredSpent = Math.max(0, Math.trunc(team.spentPaise) - Math.trunc(sale.salePricePaise));
       const restoredRemaining = calculateRemainingPurse(
