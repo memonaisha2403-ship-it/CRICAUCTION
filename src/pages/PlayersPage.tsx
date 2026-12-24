@@ -23,12 +23,17 @@ import {
   X,
   Check,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
+  auth,
   db,
   makeSafeId,
   uploadImageAsset,
   cropAndResizeImage,
+  handleFirestoreError,
+  OperationType,
 } from '../lib/firebase';
 import { formatMoney, paiseToRupees, rupeesToPaise } from '../lib/money';
 import {
@@ -104,6 +109,9 @@ export function PlayersPage({
   const [bulkBaseRupees, setBulkBaseRupees] = useState('');
   const [inlinePriceId, setInlinePriceId] = useState<string | null>(null);
   const [inlinePriceVal, setInlinePriceVal] = useState('');
+  const [showMoreDetails, setShowMoreDetails] = useState(false);
+  const [showCropTools, setShowCropTools] = useState(false);
+  const [keepOpenAfterSave, setKeepOpenAfterSave] = useState(false);
 
   // Form fields
   const [playerCode, setPlayerCode] = useState('');
@@ -148,11 +156,25 @@ export function PlayersPage({
   const [auctionStatus, setAuctionStatus] = useState<PlayerAuctionStatus>('Yet to Auction');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
+  const generateNextPlayerCode = () => {
+    const used = new Set(players.map((p) => p.playerCode.trim().toLowerCase()));
+    let num = players.length + 1;
+    let candidate = `PLR-${String(num).padStart(3, '0')}`;
+    while (used.has(candidate.toLowerCase())) {
+      num += 1;
+      candidate = `PLR-${String(num).padStart(3, '0')}`;
+    }
+    return candidate;
+  };
+
   const resetForm = () => {
     setEditing(null);
-    setPlayerCode(`PLR-${String(players.length + 1).padStart(3, '0')}`);
+    setPlayerCode(generateNextPlayerCode());
     setName('');
     setPhotoUrl(PORTRAIT_ASSETS.Batsman);
+    setShowMoreDetails(false);
+    setShowCropTools(false);
+    setKeepOpenAfterSave(false);
     setCropFile(null);
     setCropZoom(1);
     setCropOffsetX(0);
@@ -398,17 +420,30 @@ export function PlayersPage({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      notify('Please sign in first to save players.', 'error');
+      return;
+    }
+    if (!currentUser.emailVerified) {
+      notify(
+        'Your email is not verified. Sign in with "Continue with Google" as the admin account (aynulwebsite@gmail.com) to add or edit players.',
+        'error'
+      );
+      return;
+    }
     if (name.trim().length < 2) {
       notify('Player name must be at least 2 characters.', 'error');
       return;
     }
 
-    const lowerCode = playerCode.trim().toLowerCase();
+    const finalCode = playerCode.trim() || generateNextPlayerCode();
+    const lowerCode = finalCode.toLowerCase();
     const dup = players.find(
       (p) => p.id !== editing?.id && p.playerCode.trim().toLowerCase() === lowerCode
     );
     if (dup) {
-      notify(`Duplicate player ID "${playerCode}". Choose a unique player ID.`, 'error');
+      notify(`Duplicate player ID "${finalCode}". Choose a unique player ID.`, 'error');
       return;
     }
 
@@ -425,10 +460,10 @@ export function PlayersPage({
             cropOffsetX,
             cropOffsetY
           );
-          finalPhotoUrl = await uploadImageAsset(blob, 'players', editing?.id || playerCode || 'player');
+          finalPhotoUrl = await uploadImageAsset(blob, 'players', editing?.id || finalCode || 'player');
         } catch (uploadErr) {
           notify(
-            `Photo upload skipped (${uploadErr instanceof Error ? uploadErr.message : 'storage unavailable'}). Saving profile with current portrait.`,
+            `Photo upload skipped (${uploadErr instanceof Error ? uploadErr.message : 'storage unavailable'}). Saving player with current portrait.`,
             'info'
           );
         }
@@ -440,7 +475,7 @@ export function PlayersPage({
 
       const playerPayload = {
         tournamentId: tournament.id,
-        playerCode: playerCode.trim().slice(0, 40),
+        playerCode: finalCode.slice(0, 40),
         name: name.trim().slice(0, 120),
         photoUrl: finalPhotoUrl.trim().slice(0, 1000),
         jerseyNumber: Math.max(0, Math.min(999, parseInt(jerseyNumber, 10) || 0)),
@@ -454,7 +489,7 @@ export function PlayersPage({
         role: role.trim().slice(0, 60) || 'Batsman',
         secondaryRole: secondaryRole.trim().slice(0, 60),
         preferredRole: preferredRole.trim().slice(0, 60),
-        isWicketKeeper,
+        isWicketKeeper: isWicketKeeper || role.trim() === 'Wicket Keeper',
         experienceLevel: experienceLevel.trim().slice(0, 60),
         battingStyle: battingStyle.trim().slice(0, 60),
         bowlingStyle: bowlingStyle.trim().slice(0, 60),
@@ -491,18 +526,44 @@ export function PlayersPage({
         batch.set(doc(db, 'players', pid), { ...playerPayload, createdAt: serverTimestamp() });
       }
 
-      batch.set(doc(db, 'playerPrivate', pid), {
-        tournamentId: tournament.id,
-        mobile: mobile.trim().slice(0, 40),
-        email: email.trim().slice(0, 200),
-        updatedAt: serverTimestamp(),
-      });
+      if (mobile.trim() || email.trim()) {
+        batch.set(doc(db, 'playerPrivate', pid), {
+          tournamentId: tournament.id,
+          mobile: mobile.trim().slice(0, 40),
+          email: email.trim().slice(0, 200),
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       await batch.commit();
-      notify(editing ? 'Player updated.' : 'Player added to roster.', 'success');
-      closeForm();
+      notify(editing ? 'Player updated.' : `${name.trim()} added to roster.`, 'success');
+      if (!editing && keepOpenAfterSave) {
+        const nextNum = players.length + 2;
+        setName('');
+        setPlayerCode(`PLR-${String(nextNum).padStart(3, '0')}`);
+        setJerseyNumber(String(nextNum));
+        setCropFile(null);
+        setCropPreview(null);
+        setShowCropTools(false);
+        setKeepOpenAfterSave(false);
+      } else {
+        closeForm();
+      }
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to save player.', 'error');
+      const msg = err instanceof Error ? err.message : 'Failed to save player.';
+      if (msg.toLowerCase().includes('permission')) {
+        notify(
+          `Permission denied saving player. Confirm you are signed in via Google as admin (aynulwebsite@gmail.com). Currently signed in as ${currentUser.email || 'unknown'} (verified: ${currentUser.emailVerified}).`,
+          'error'
+        );
+      } else {
+        notify(msg, 'error');
+      }
+      try {
+        handleFirestoreError(err, editing ? OperationType.UPDATE : OperationType.CREATE, `players/${editing?.id || 'new'}`);
+      } catch {
+        // Logged structured Firestore error to console for diagnosis
+      }
     } finally {
       setBusy(false);
     }
@@ -604,10 +665,11 @@ export function PlayersPage({
     return 'text-slate-400';
   };
 
-  // Dedicated Add / Edit Player Form View
+  // Short & Simple Add / Edit Player Form (Name, Base Price, Role, Photo + optional expandable details)
   if (formOpen) {
+    const basePresets = [20000, 50000, 100000, 200000, 500000];
     return (
-      <div className="space-y-6 max-w-5xl">
+      <div className="space-y-5 max-w-2xl">
         <div>
           <button
             type="button"
@@ -615,306 +677,368 @@ export function PlayersPage({
             className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white mb-2 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Player Management</span>
+            <span>Back to Players</span>
           </button>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
-            {editing ? `Edit Player — ${editing.name}` : 'Add New Player'}
+            {editing ? `Edit Player — ${editing.name}` : 'Add Player'}
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Register personal, cricket, statistics, and auction metadata for {tournament.name}. Private phone/email are isolated in admin-only storage.
+            Enter just the essentials for {tournament.name}. Player ID ({playerCode || 'auto'}) is assigned automatically.
           </p>
         </div>
 
-        <form onSubmit={handleSave} className="bg-[#111D35] border border-slate-800 rounded-xl p-6 space-y-6">
-          <div className="grid md:grid-cols-12 gap-6">
-            {/* Large Photo Upload / Crop / Replace / Remove */}
-            <div className="md:col-span-4 space-y-3">
-              <div className="aspect-[3/4] rounded-xl overflow-hidden bg-[#0B1426] border border-slate-700 relative">
+        <form onSubmit={handleSave} className="bg-[#111D35] border border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+          {/* Compact Top: Photo + Name + Role + Base Price */}
+          <div className="grid sm:grid-cols-12 gap-5 items-start">
+            {/* Photo */}
+            <div className="sm:col-span-4 space-y-2.5">
+              <div className="aspect-[3/4] max-w-[180px] mx-auto sm:max-w-none rounded-xl overflow-hidden bg-[#0B1426] border border-slate-700 relative">
                 <PlayerImage
                   src={cropPreview || photoUrl}
-                  alt="Player portrait preview"
+                  alt="Player photo preview"
                   fallbackLabel={name || 'Player'}
                   className="w-full h-full"
                 />
               </div>
 
-              <div className="flex gap-2">
-                <label className="flex-1 flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white rounded-lg cursor-pointer">
+              <div className="flex gap-1.5">
+                <label className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2.5 bg-[#2563EB]/20 hover:bg-[#2563EB]/30 border border-[#3B82F6]/50 text-xs font-medium text-white rounded-lg cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
-                  <span>{photoUrl || cropPreview ? 'Replace Photo' : 'Upload Photo'}</span>
+                  <span>{photoUrl || cropPreview ? 'Change' : 'Upload'}</span>
                   <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handlePhotoFileChange} />
                 </label>
-                <button
-                  type="button"
-                  onClick={handleRemovePhoto}
-                  className="px-3 py-2.5 bg-[#2B1217] hover:bg-[#3F1A22] border border-[#DC2626]/40 text-red-200 text-xs rounded-lg cursor-pointer"
-                  title="Remove photo"
-                >
-                  Remove
-                </button>
+                {(photoUrl || cropPreview) && (
+                  <button
+                    type="button"
+                    onClick={handleRemovePhoto}
+                    className="px-2.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-lg cursor-pointer"
+                    title="Remove photo"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-4 gap-1">
+                {Object.entries(PORTRAIT_ASSETS)
+                  .filter(([k]) => ['Batsman', 'Bowler', 'All-rounder', 'Wicket Keeper'].includes(k))
+                  .map(([label, src]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => {
+                        setPhotoUrl(src);
+                        setCropFile(null);
+                        setCropPreview(null);
+                      }}
+                      className={`aspect-[3/4] rounded overflow-hidden border cursor-pointer ${photoUrl === src ? 'border-[#3B82F6]' : 'border-slate-700'}`}
+                      title={`Use ${label} avatar`}
+                    >
+                      <img src={src} alt={label} className="w-full h-full object-cover object-top" />
+                    </button>
+                  ))}
               </div>
 
               {cropFile && (
-                <div className="space-y-2.5 p-3 bg-[#0B1426] rounded-lg border border-slate-700/70">
-                  <div className="flex items-center justify-between text-xs text-slate-300">
-                    <span className="inline-flex items-center gap-1"><ZoomIn className="w-3 h-3" /> Zoom</span>
-                    <span className="font-mono">{cropZoom.toFixed(1)}x</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={1}
-                    max={2.4}
-                    step={0.1}
-                    value={cropZoom}
-                    onChange={(e) => {
-                      const z = parseFloat(e.target.value);
-                      setCropZoom(z);
-                      void refreshCropPreview(cropFile, z, cropOffsetX, cropOffsetY);
-                    }}
-                    className="w-full accent-[#2563EB]"
-                  />
-                  <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-400">
-                    <label>
-                      Pan X ({cropOffsetX}px)
-                      <input
-                        type="range"
-                        min={-150}
-                        max={150}
-                        step={5}
-                        value={cropOffsetX}
-                        onChange={(e) => {
-                          const ox = parseInt(e.target.value, 10);
-                          setCropOffsetX(ox);
-                          void refreshCropPreview(cropFile, cropZoom, ox, cropOffsetY);
-                        }}
-                        className="w-full accent-[#2563EB]"
-                      />
-                    </label>
-                    <label>
-                      Pan Y ({cropOffsetY}px)
-                      <input
-                        type="range"
-                        min={-150}
-                        max={150}
-                        step={5}
-                        value={cropOffsetY}
-                        onChange={(e) => {
-                          const oy = parseInt(e.target.value, 10);
-                          setCropOffsetY(oy);
-                          void refreshCropPreview(cropFile, cropZoom, cropOffsetX, oy);
-                        }}
-                        className="w-full accent-[#2563EB]"
-                      />
-                    </label>
-                  </div>
+                <div>
                   <button
                     type="button"
-                    disabled={uploadingPhoto}
-                    onClick={handleUploadCropped}
-                    className="w-full py-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-semibold text-white rounded cursor-pointer disabled:opacity-50"
+                    onClick={() => setShowCropTools((v) => !v)}
+                    className="w-full py-1.5 text-[11px] font-medium text-[#60A5FA] hover:text-white flex items-center justify-center gap-1 cursor-pointer"
                   >
-                    {uploadingPhoto ? 'Uploading…' : 'Upload Cropped Photo'}
+                    <ZoomIn className="w-3 h-3" />
+                    <span>{showCropTools ? 'Hide Crop Tools' : 'Adjust Crop / Zoom'}</span>
                   </button>
+                  {showCropTools && (
+                    <div className="space-y-2 p-2.5 bg-[#0B1426] rounded-lg border border-slate-700/70 mt-1">
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>Zoom</span>
+                        <span className="font-mono">{cropZoom.toFixed(1)}x</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={2.4}
+                        step={0.1}
+                        value={cropZoom}
+                        onChange={(e) => {
+                          const z = parseFloat(e.target.value);
+                          setCropZoom(z);
+                          void refreshCropPreview(cropFile, z, cropOffsetX, cropOffsetY);
+                        }}
+                        className="w-full accent-[#2563EB]"
+                      />
+                      <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400">
+                        <label>
+                          X ({cropOffsetX})
+                          <input
+                            type="range"
+                            min={-150}
+                            max={150}
+                            step={5}
+                            value={cropOffsetX}
+                            onChange={(e) => {
+                              const ox = parseInt(e.target.value, 10);
+                              setCropOffsetX(ox);
+                              void refreshCropPreview(cropFile, cropZoom, ox, cropOffsetY);
+                            }}
+                            className="w-full accent-[#2563EB]"
+                          />
+                        </label>
+                        <label>
+                          Y ({cropOffsetY})
+                          <input
+                            type="range"
+                            min={-150}
+                            max={150}
+                            step={5}
+                            value={cropOffsetY}
+                            onChange={(e) => {
+                              const oy = parseInt(e.target.value, 10);
+                              setCropOffsetY(oy);
+                              void refreshCropPreview(cropFile, cropZoom, cropOffsetX, oy);
+                            }}
+                            className="w-full accent-[#2563EB]"
+                          />
+                        </label>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={uploadingPhoto}
+                        onClick={handleUploadCropped}
+                        className="w-full py-1.5 bg-[#2563EB] hover:bg-[#1D4ED8] text-[11px] font-semibold text-white rounded cursor-pointer disabled:opacity-50"
+                      >
+                        {uploadingPhoto ? 'Uploading…' : 'Upload Now'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
-
-              <div>
-                <div className="text-[11px] text-slate-400 mb-1.5">Or pick studio portrait:</div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {Object.entries(PORTRAIT_ASSETS)
-                    .filter(([k]) => ['Batsman', 'Bowler', 'All-rounder', 'Wicket Keeper'].includes(k))
-                    .map(([label, src]) => (
-                      <button
-                        key={label}
-                        type="button"
-                        onClick={() => {
-                          setPhotoUrl(src);
-                          setCropFile(null);
-                          setCropPreview(null);
-                        }}
-                        className={`aspect-[3/4] rounded overflow-hidden border cursor-pointer ${photoUrl === src ? 'border-[#3B82F6]' : 'border-slate-700'}`}
-                        title={`Use ${label} portrait`}
-                      >
-                        <img src={src} alt={label} className="w-full h-full object-cover object-top" />
-                      </button>
-                    ))}
-                </div>
-              </div>
             </div>
 
-            {/* Structured Sections */}
-            <div className="md:col-span-8 space-y-6">
+            {/* 3 Core Inputs: Name, Role, Base Price */}
+            <div className="sm:col-span-8 space-y-4">
               <div>
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
-                  1. Personal Information
-                </h2>
-                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Unique Player ID *</label>
-                    <input required value={playerCode} onChange={(e) => setPlayerCode(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white font-mono" />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs text-slate-300 mb-1">Full Name *</label>
-                    <input required value={name} onChange={(e) => setName(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Jersey Number</label>
-                    <input type="number" min={0} max={999} value={jerseyNumber} onChange={(e) => setJerseyNumber(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white font-mono" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Age</label>
-                    <input type="number" min={10} max={75} value={age} onChange={(e) => setAge(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white font-mono" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Date of Birth</label>
-                    <input type="date" value={dateOfBirth} onChange={(e) => setDateOfBirth(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Gender</label>
-                    <select value={gender} onChange={(e) => setGender(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white">
-                      <option value="Male">Male</option>
-                      <option value="Female">Female</option>
-                      <option value="Other">Other</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">City</label>
-                    <input value={city} onChange={(e) => setCity(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">State</label>
-                    <input value={stateName} onChange={(e) => setStateName(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Country</label>
-                    <input value={country} onChange={(e) => setCountry(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Private Mobile (admin only)</label>
-                    <input value={mobile} onChange={(e) => setMobile(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Private Email (admin only)</label>
-                    <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">Player Name *</label>
+                <input
+                  required
+                  autoFocus
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Virat Sharma"
+                  className="w-full px-3.5 py-2.5 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#3B82F6]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">Role *</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {DEFAULT_ROLES.map((r) => {
+                    const active = role === r;
+                    return (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => {
+                          setRole(r);
+                          setIsWicketKeeper(r === 'Wicket Keeper');
+                          if (
+                            !cropFile &&
+                            Object.values(PORTRAIT_ASSETS).includes(photoUrl as (typeof PORTRAIT_ASSETS)[keyof typeof PORTRAIT_ASSETS])
+                          ) {
+                            setPhotoUrl(PORTRAIT_ASSETS[r]);
+                          }
+                        }}
+                        className={`py-2.5 px-3 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#2563EB] border-[#3B82F6] text-white'
+                            : 'bg-[#0B1426] border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white'
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-slate-800">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
-                  2. Cricket Profile & Auction Settings
-                </h2>
-                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Primary Role</label>
-                    <input list="crestbid-roles" value={role} onChange={(e) => setRole(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                    <datalist id="crestbid-roles">
-                      {DEFAULT_ROLES.map((r) => <option key={r} value={r} />)}
-                    </datalist>
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Secondary Role</label>
-                    <input value={secondaryRole} onChange={(e) => setSecondaryRole(e.target.value)} placeholder="Part-time Spin" className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Preferred Role / Spot</label>
-                    <input value={preferredRole} onChange={(e) => setPreferredRole(e.target.value)} placeholder="Opener / Finisher" className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Batting Style</label>
-                    <input value={battingStyle} onChange={(e) => setBattingStyle(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Bowling Style</label>
-                    <input value={bowlingStyle} onChange={(e) => setBowlingStyle(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Experience Level</label>
-                    <select value={experienceLevel} onChange={(e) => setExperienceLevel(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white">
-                      {EXPERIENCE_LEVELS.map((lvl) => <option key={lvl} value={lvl}>{lvl}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Category</label>
-                    <input list="crestbid-categories" value={category} onChange={(e) => setCategory(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                    <datalist id="crestbid-categories">
-                      {categoryNames.map((c) => <option key={c} value={c} />)}
-                    </datalist>
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Auction Set / Group</label>
-                    <input value={auctionGroup} onChange={(e) => setAuctionGroup(e.target.value)} placeholder="Set 1" className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Base Price ({tournament.currency})</label>
-                    <input type="number" min={0} required value={basePriceRupees} onChange={(e) => setBasePriceRupees(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white font-mono" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Auction Status</label>
-                    <select value={auctionStatus} onChange={(e) => setAuctionStatus(e.target.value as PlayerAuctionStatus)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white">
-                      {STATUS_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
-                    </select>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs text-slate-300 mb-1">Previous Team / Club</label>
-                    <input value={previousTeam} onChange={(e) => setPreviousTeam(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
-                  </div>
-                  <div className="sm:col-span-3 flex flex-wrap items-center gap-6 text-xs text-slate-300">
-                    <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input type="checkbox" checked={isOverseas} onChange={(e) => setIsOverseas(e.target.checked)} className="accent-[#2563EB]" />
-                      <span>Overseas player</span>
-                    </label>
-                    <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input type="checkbox" checked={isWicketKeeper} onChange={(e) => setIsWicketKeeper(e.target.checked)} className="accent-[#2563EB]" />
-                      <span>Wicketkeeper</span>
-                    </label>
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-4 border-t border-slate-800">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
-                  3. Career Statistics & Bio
-                </h2>
-                <div className="grid grid-cols-3 sm:grid-cols-5 gap-3">
-                  {[
-                    { label: 'Matches', val: matches, set: setMatches, type: 'number' },
-                    { label: 'Runs', val: runs, set: setRuns, type: 'number' },
-                    { label: 'High Score', val: highestScore, set: setHighestScore, type: 'text' },
-                    { label: 'Bat Avg', val: battingAverage, set: setBattingAverage, type: 'number' },
-                    { label: 'Strike Rate', val: strikeRate, set: setStrikeRate, type: 'number' },
-                    { label: 'Wickets', val: wickets, set: setWickets, type: 'number' },
-                    { label: 'Bowl Avg', val: bowlingAverage, set: setBowlingAverage, type: 'number' },
-                    { label: 'Best Bowling', val: bestBowling, set: setBestBowling, type: 'text' },
-                    { label: 'Economy', val: economyRate, set: setEconomyRate, type: 'number' },
-                  ].map((st) => (
-                    <div key={st.label}>
-                      <label className="block text-[11px] text-slate-400 mb-1">{st.label}</label>
-                      <input
-                        type={st.type}
-                        step="any"
-                        min={st.type === 'number' ? 0 : undefined}
-                        value={st.val}
-                        onChange={(e) => st.set(e.target.value)}
-                        className="w-full px-2.5 py-1.5 bg-[#0B1426] border border-slate-700 rounded text-xs text-white font-mono"
-                      />
-                    </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Base Price ({tournament.currency}) *
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={basePriceRupees}
+                  onChange={(e) => setBasePriceRupees(e.target.value)}
+                  placeholder="50000"
+                  className="w-full px-3.5 py-2.5 bg-[#0B1426] border border-slate-700 rounded-lg text-base text-white font-mono focus:outline-none focus:ring-2 focus:ring-[#3B82F6]"
+                />
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {basePresets.map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => setBasePriceRupees(String(amt))}
+                      className={`px-2.5 py-1 text-[11px] font-mono rounded border cursor-pointer transition-colors ${
+                        String(amt) === basePriceRupees
+                          ? 'bg-[#2563EB]/25 border-[#3B82F6] text-[#93C5FD]'
+                          : 'bg-[#0B1426] border-slate-700/80 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {sym}{amt >= 100000 ? `${amt / 100000}L` : `${amt / 1000}K`}
+                    </button>
                   ))}
                 </div>
-                <div className="mt-3.5">
-                  <label className="block text-xs text-slate-300 mb-1">Player Description / Bio</label>
-                  <textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-sm text-white" />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Category</label>
+                  <input
+                    list="crestbid-categories"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white"
+                  />
+                  <datalist id="crestbid-categories">
+                    {categoryNames.map((c) => <option key={c} value={c} />)}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Jersey #</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={999}
+                    value={jerseyNumber}
+                    onChange={(e) => setJerseyNumber(e.target.value)}
+                    className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white font-mono"
+                  />
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="flex justify-end gap-3 pt-4 border-t border-slate-800">
+          {/* Collapsible Optional Extra Details */}
+          <div className="border-t border-slate-800 pt-3">
+            <button
+              type="button"
+              onClick={() => setShowMoreDetails((v) => !v)}
+              className="w-full flex items-center justify-between text-xs font-medium text-slate-400 hover:text-white py-1 cursor-pointer"
+            >
+              <span>More Details (optional — ID, age, country, stats, bio, contact)</span>
+              {showMoreDetails ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+
+            {showMoreDetails && (
+              <div className="mt-4 space-y-4">
+                <div className="grid sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Player ID</label>
+                    <input value={playerCode} onChange={(e) => setPlayerCode(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white font-mono" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Age</label>
+                    <input type="number" min={10} max={75} value={age} onChange={(e) => setAge(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white font-mono" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Country</label>
+                    <input value={country} onChange={(e) => setCountry(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Batting Style</label>
+                    <input value={battingStyle} onChange={(e) => setBattingStyle(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Bowling Style</label>
+                    <input value={bowlingStyle} onChange={(e) => setBowlingStyle(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Auction Status</label>
+                    <select value={auctionStatus} onChange={(e) => setAuctionStatus(e.target.value as PlayerAuctionStatus)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white">
+                      {STATUS_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">City</label>
+                    <input value={city} onChange={(e) => setCity(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">State</label>
+                    <input value={stateName} onChange={(e) => setStateName(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Experience</label>
+                    <select value={experienceLevel} onChange={(e) => setExperienceLevel(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white">
+                      {EXPERIENCE_LEVELS.map((lvl) => <option key={lvl} value={lvl}>{lvl}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Matches</label>
+                    <input type="number" min={0} value={matches} onChange={(e) => setMatches(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white font-mono" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Runs</label>
+                    <input type="number" min={0} value={runs} onChange={(e) => setRuns(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white font-mono" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Wickets</label>
+                    <input type="number" min={0} value={wickets} onChange={(e) => setWickets(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white font-mono" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Private Mobile</label>
+                    <input value={mobile} onChange={(e) => setMobile(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Private Email</label>
+                    <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Previous Team</label>
+                    <input value={previousTeam} onChange={(e) => setPreviousTeam(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white" />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-6 text-xs text-slate-300">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={isOverseas} onChange={(e) => setIsOverseas(e.target.checked)} className="accent-[#2563EB]" />
+                    <span>Overseas player</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={isWicketKeeper} onChange={(e) => setIsWicketKeeper(e.target.checked)} className="accent-[#2563EB]" />
+                    <span>Wicketkeeper</span>
+                  </label>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Notes / Bio</label>
+                  <textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} className="w-full px-3 py-2 bg-[#0B1426] border border-slate-700 rounded-lg text-xs text-white" />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-2.5 pt-4 border-t border-slate-800">
             <button type="button" onClick={closeForm} className="px-4 py-2 text-sm bg-slate-800 hover:bg-slate-700 text-white rounded-lg cursor-pointer">
               Cancel
             </button>
-            <button type="submit" disabled={busy} className="px-6 py-2 text-sm font-semibold bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded-lg cursor-pointer disabled:opacity-50">
-              {busy ? 'Saving…' : editing ? 'Save Player Changes' : 'Save Player'}
+            {!editing && (
+              <button
+                type="submit"
+                disabled={busy}
+                onClick={() => setKeepOpenAfterSave(true)}
+                className="px-4 py-2 text-sm font-semibold bg-[#132038] hover:bg-[#1C2F50] border border-slate-700 text-[#60A5FA] rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                {busy ? 'Saving…' : 'Save & Add Another'}
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={busy}
+              onClick={() => setKeepOpenAfterSave(false)}
+              className="px-6 py-2 text-sm font-semibold bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              {busy ? 'Saving…' : editing ? 'Save Changes' : 'Save Player'}
             </button>
           </div>
         </form>

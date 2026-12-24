@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Monitor, Radio, Clock, ArrowLeft, LogOut } from 'lucide-react';
+import { Monitor, Radio, Clock, ArrowLeft, LogOut, Search } from 'lucide-react';
 import { useTournaments, useTournamentLive } from '../hooks/useTournamentData';
 import { useCountdown } from '../hooks/useCountdown';
 import { formatMoney } from '../lib/money';
@@ -24,7 +24,9 @@ export function PublicSpectatorPage({
   const { tournaments, loading: tLoading } = useTournaments(false);
   const [pickedId, setPickedId] = useState<string | null>(initialTournamentId);
   const activeId = pickedId || tournaments[0]?.id || null;
-  const [tab, setTab] = useState<'live' | 'sold' | 'unsold' | 'teams'>('live');
+  const [tab, setTab] = useState<'live' | 'players' | 'sold' | 'unsold' | 'teams'>('live');
+  const [playerSearch, setPlayerSearch] = useState('');
+  const [playerStatusFilter, setPlayerStatusFilter] = useState<'All' | 'Yet to Auction' | 'Sold' | 'Unsold'>('All');
 
   const { tournament, teams, players, auction, bids } = useTournamentLive(activeId, {
     includeAllBids: false,
@@ -42,6 +44,26 @@ export function PublicSpectatorPage({
 
   const soldPlayers = useMemo(() => players.filter((p) => p.auctionStatus === 'Sold'), [players]);
   const unsoldPlayers = useMemo(() => players.filter((p) => p.auctionStatus === 'Unsold'), [players]);
+  const remainingPlayers = useMemo(
+    () => players.filter((p) => !['Sold', 'Unsold', 'Withdrawn'].includes(p.auctionStatus)),
+    [players]
+  );
+  const totalSpendPaise = useMemo(
+    () => teams.reduce((s, t) => s + (t.spentPaise || 0) + (t.retentionCostPaise || 0), 0),
+    [teams]
+  );
+  const filteredRoster = useMemo(() => {
+    const q = playerSearch.trim().toLowerCase();
+    return players.filter((p) => {
+      if (q && !p.name.toLowerCase().includes(q) && !p.role.toLowerCase().includes(q)) return false;
+      if (playerStatusFilter === 'Sold') return p.auctionStatus === 'Sold';
+      if (playerStatusFilter === 'Unsold') return p.auctionStatus === 'Unsold';
+      if (playerStatusFilter === 'Yet to Auction') {
+        return !['Sold', 'Unsold', 'Withdrawn'].includes(p.auctionStatus);
+      }
+      return true;
+    });
+  }, [players, playerSearch, playerStatusFilter]);
 
   return (
     <div className="min-h-screen bg-[#091020] text-[#F8FAFC] flex flex-col">
@@ -62,10 +84,11 @@ export function PublicSpectatorPage({
 
         <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300">
           {[
-            { id: 'live' as const, label: 'Live Stage' },
+            { id: 'live' as const, label: 'Live' },
+            { id: 'players' as const, label: `Players (${players.length})` },
             { id: 'sold' as const, label: `Sold (${soldPlayers.length})` },
             { id: 'unsold' as const, label: `Unsold (${unsoldPlayers.length})` },
-            { id: 'teams' as const, label: 'Teams' },
+            { id: 'teams' as const, label: `Teams (${teams.length})` },
           ].map((item) => (
             <button
               key={item.id}
@@ -153,10 +176,43 @@ export function PublicSpectatorPage({
               )}
             </div>
 
+            {/* Quick Spectator Summary Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="bg-[#111D35] border border-slate-800 rounded-xl px-4 py-3">
+                <div className="text-[11px] text-slate-400">Players</div>
+                <div className="font-mono text-lg font-bold text-white tabular-nums">
+                  {players.length}{' '}
+                  <span className="text-xs font-normal text-slate-400">({remainingPlayers.length} left)</span>
+                </div>
+              </div>
+              <div className="bg-[#111D35] border border-slate-800 rounded-xl px-4 py-3">
+                <div className="text-[11px] text-slate-400">Sold</div>
+                <div className="font-mono text-lg font-bold text-[#22C55E] tabular-nums">{soldPlayers.length}</div>
+              </div>
+              <div className="bg-[#111D35] border border-slate-800 rounded-xl px-4 py-3">
+                <div className="text-[11px] text-slate-400">Unsold</div>
+                <div className="font-mono text-lg font-bold text-[#EF4444] tabular-nums">{unsoldPlayers.length}</div>
+              </div>
+              {showPurse ? (
+                <div className="bg-[#111D35] border border-slate-800 rounded-xl px-4 py-3">
+                  <div className="text-[11px] text-slate-400">Total Spend</div>
+                  <div className="font-mono text-lg font-bold text-[#EAB308] tabular-nums">
+                    {formatMoney(totalSpendPaise, sym)}
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-[#111D35] border border-slate-800 rounded-xl px-4 py-3">
+                  <div className="text-[11px] text-slate-400">Teams</div>
+                  <div className="font-mono text-lg font-bold text-[#60A5FA] tabular-nums">{teams.length}</div>
+                </div>
+              )}
+            </div>
+
             {/* Mobile tabs */}
-            <div className="grid grid-cols-4 gap-1 p-1 bg-[#111D35] rounded-lg md:hidden">
+            <div className="grid grid-cols-5 gap-1 p-1 bg-[#111D35] rounded-lg md:hidden">
               {[
                 { id: 'live' as const, label: 'Live' },
+                { id: 'players' as const, label: 'Players' },
                 { id: 'sold' as const, label: 'Sold' },
                 { id: 'unsold' as const, label: 'Unsold' },
                 { id: 'teams' as const, label: 'Teams' },
@@ -165,7 +221,7 @@ export function PublicSpectatorPage({
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`py-2 text-xs font-semibold rounded cursor-pointer ${
+                  className={`py-2 text-[11px] font-semibold rounded cursor-pointer ${
                     tab === item.id ? 'bg-[#2563EB] text-white' : 'text-slate-300'
                   }`}
                 >
@@ -288,6 +344,74 @@ export function PublicSpectatorPage({
               </div>
             )}
 
+            {tab === 'players' && (
+              <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={playerSearch}
+                      onChange={(e) => setPlayerSearch(e.target.value)}
+                      placeholder="Search player name or role…"
+                      className="w-full pl-9 pr-3 py-2 bg-[#111D35] border border-slate-700/80 rounded-lg text-sm text-white placeholder:text-slate-500"
+                    />
+                  </div>
+                  <select
+                    value={playerStatusFilter}
+                    onChange={(e) =>
+                      setPlayerStatusFilter(e.target.value as 'All' | 'Yet to Auction' | 'Sold' | 'Unsold')
+                    }
+                    className="px-3 py-2 bg-[#111D35] border border-slate-700/80 rounded-lg text-xs text-white"
+                  >
+                    <option value="All">All ({players.length})</option>
+                    <option value="Yet to Auction">Upcoming ({remainingPlayers.length})</option>
+                    <option value="Sold">Sold ({soldPlayers.length})</option>
+                    <option value="Unsold">Unsold ({unsoldPlayers.length})</option>
+                  </select>
+                </div>
+
+                {filteredRoster.length === 0 ? (
+                  <p className="py-12 text-center text-slate-400 text-sm">No players match your search.</p>
+                ) : (
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {filteredRoster.map((p) => (
+                      <div key={p.id} className="bg-[#111D35] border border-slate-800 rounded-xl p-3.5 flex items-center gap-3.5">
+                        <PlayerImage
+                          src={p.photoUrl}
+                          alt={p.name}
+                          fallbackLabel={p.name}
+                          className="w-16 h-20 rounded-lg shrink-0"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="font-semibold text-white truncate">{p.name}</div>
+                          <div className="text-xs text-slate-400 truncate">
+                            {p.role}{p.category ? ` · ${p.category}` : ''}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
+                            <span className="font-mono text-slate-300 tabular-nums">
+                              Base {formatMoney(p.basePricePaise, sym)}
+                            </span>
+                            {p.auctionStatus === 'Sold' ? (
+                              <span className="font-mono font-bold text-[#22C55E] tabular-nums">
+                                Sold {showPurse ? formatMoney(p.soldPricePaise || 0, sym) : ''}
+                              </span>
+                            ) : p.auctionStatus === 'Unsold' ? (
+                              <span className="font-semibold text-[#EF4444]">Unsold</span>
+                            ) : (
+                              <span className="font-medium text-[#60A5FA]">Upcoming</span>
+                            )}
+                          </div>
+                          {p.auctionStatus === 'Sold' && p.soldToTeamName && (
+                            <div className="text-[11px] text-[#EAB308] truncate">{p.soldToTeamName}</div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {tab === 'sold' && (
               <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {soldPlayers.length === 0 ? (
@@ -338,15 +462,26 @@ export function PublicSpectatorPage({
                     <div key={t.id} className="bg-[#111D35] border border-slate-800 rounded-xl p-5 space-y-4">
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3">
-                          <div
-                            className="w-11 h-11 rounded-lg flex items-center justify-center font-display font-bold text-white"
-                            style={{ backgroundColor: t.primaryColor || '#2563EB' }}
-                          >
-                            {t.shortName}
-                          </div>
+                          {t.logoUrl ? (
+                            <PlayerImage
+                              src={t.logoUrl}
+                              alt={t.name}
+                              className="w-11 h-11 rounded-lg shrink-0 bg-[#0B1426]"
+                            />
+                          ) : (
+                            <div
+                              className="w-11 h-11 rounded-lg flex items-center justify-center font-display font-bold text-white shrink-0"
+                              style={{ backgroundColor: t.primaryColor || '#2563EB' }}
+                            >
+                              {t.shortName}
+                            </div>
+                          )}
                           <div>
                             <h3 className="font-display text-lg font-bold text-white">{t.name}</h3>
-                            <p className="text-xs text-slate-400">Squad {t.squadCount}/{t.maxSquadSize}</p>
+                            <p className="text-xs text-slate-400">
+                              Squad {t.squadCount}/{t.maxSquadSize}
+                              {showPurse ? ` · Spent ${formatMoney((t.spentPaise || 0) + (t.retentionCostPaise || 0), sym)}` : ''}
+                            </p>
                           </div>
                         </div>
                         {showPurse && (
