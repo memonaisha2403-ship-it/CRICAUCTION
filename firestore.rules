@@ -196,48 +196,32 @@ service cloud.firestore {
     }
 
     function isValidPlayer(data) {
-      return data.keys().hasAll(['tournamentId', 'playerCode', 'name', 'jerseyNumber', 'age', 'country', 'isOverseas', 'role', 'category', 'basePricePaise', 'originalBasePricePaise', 'auctionStatus', 'attemptCount', 'isRetained', 'isDemo', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['tournamentId', 'playerCode', 'name', 'photoUrl', 'jerseyNumber', 'age', 'dateOfBirth', 'gender', 'city', 'state', 'country', 'isOverseas', 'role', 'secondaryRole', 'preferredRole', 'isWicketKeeper', 'experienceLevel', 'battingStyle', 'bowlingStyle', 'category', 'auctionGroup', 'basePricePaise', 'originalBasePricePaise', 'previousTeam', 'matches', 'runs', 'highestScore', 'battingAverage', 'strikeRate', 'wickets', 'bowlingAverage', 'bestBowling', 'economyRate', 'description', 'registrationStatus', 'auctionStatus', 'soldToTeamId', 'soldToTeamName', 'soldToTeamShortName', 'soldPricePaise', 'attemptCount', 'isRetained', 'isDemo', 'createdAt', 'updatedAt']) &&
+      let keys = data.keys();
+      return keys.hasAll(['tournamentId', 'playerCode', 'name', 'jerseyNumber', 'age', 'country', 'isOverseas', 'role', 'category', 'basePricePaise', 'originalBasePricePaise', 'auctionStatus', 'attemptCount', 'isRetained', 'isDemo', 'createdAt', 'updatedAt']) &&
+        keys.hasOnly(['tournamentId', 'playerCode', 'name', 'photoUrl', 'jerseyNumber', 'age', 'dateOfBirth', 'gender', 'city', 'state', 'country', 'isOverseas', 'role', 'secondaryRole', 'preferredRole', 'isWicketKeeper', 'experienceLevel', 'battingStyle', 'bowlingStyle', 'category', 'auctionGroup', 'basePricePaise', 'originalBasePricePaise', 'previousTeam', 'matches', 'runs', 'highestScore', 'battingAverage', 'strikeRate', 'wickets', 'bowlingAverage', 'bestBowling', 'economyRate', 'description', 'registrationStatus', 'auctionStatus', 'soldToTeamId', 'soldToTeamName', 'soldToTeamShortName', 'soldPricePaise', 'attemptCount', 'isRetained', 'isDemo', 'createdAt', 'updatedAt']) &&
         isValidId(data.tournamentId) &&
         data.playerCode is string && data.playerCode.size() <= 40 &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
-        isValidOptStr(data, 'photoUrl', 1000) &&
+        data.get('photoUrl', '') is string && data.get('photoUrl', '').size() <= 1000 &&
         data.jerseyNumber is int && data.jerseyNumber >= 0 && data.jerseyNumber <= 999 &&
         data.age is int && data.age >= 10 && data.age <= 75 &&
-        isValidOptStr(data, 'dateOfBirth', 40) &&
-        isValidOptStr(data, 'gender', 24) &&
-        isValidOptStr(data, 'city', 80) &&
-        isValidOptStr(data, 'state', 80) &&
         data.country is string && data.country.size() <= 80 &&
         data.isOverseas is bool &&
         data.role is string && data.role.size() <= 60 &&
-        isValidOptStr(data, 'secondaryRole', 60) &&
-        isValidOptStr(data, 'preferredRole', 60) &&
-        isValidOptBool(data, 'isWicketKeeper') &&
-        isValidOptStr(data, 'experienceLevel', 60) &&
-        isValidOptStr(data, 'battingStyle', 60) &&
-        isValidOptStr(data, 'bowlingStyle', 60) &&
         data.category is string && data.category.size() <= 60 &&
-        isValidOptStr(data, 'auctionGroup', 60) &&
         data.basePricePaise is int && data.basePricePaise >= 0 &&
         data.originalBasePricePaise is int && data.originalBasePricePaise >= 0 &&
-        isValidOptStr(data, 'previousTeam', 120) &&
-        isValidOptInt(data, 'matches') &&
-        isValidOptInt(data, 'runs') &&
-        isValidOptStr(data, 'highestScore', 40) &&
-        isValidOptNum(data, 'battingAverage') &&
-        isValidOptNum(data, 'strikeRate') &&
-        isValidOptInt(data, 'wickets') &&
-        isValidOptNum(data, 'bowlingAverage') &&
-        isValidOptStr(data, 'bestBowling', 40) &&
-        isValidOptNum(data, 'economyRate') &&
-        isValidOptStr(data, 'description', 800) &&
-        isValidOptStr(data, 'registrationStatus', 40) &&
+        data.get('matches', 0) is int && data.get('matches', 0) >= 0 &&
+        data.get('runs', 0) is int && data.get('runs', 0) >= 0 &&
+        data.get('wickets', 0) is int && data.get('wickets', 0) >= 0 &&
+        data.get('battingAverage', 0) is number && data.get('battingAverage', 0) >= 0 &&
+        data.get('strikeRate', 0) is number && data.get('strikeRate', 0) >= 0 &&
+        data.get('bowlingAverage', 0) is number && data.get('bowlingAverage', 0) >= 0 &&
+        data.get('economyRate', 0) is number && data.get('economyRate', 0) >= 0 &&
+        data.get('soldPricePaise', 0) is int && data.get('soldPricePaise', 0) >= 0 &&
+        data.get('isWicketKeeper', false) is bool &&
+        data.get('description', '') is string && data.get('description', '').size() <= 800 &&
         data.auctionStatus in ['Registered', 'Approved', 'Yet to Auction', 'Live', 'Sold', 'Unsold', 'Withdrawn'] &&
-        isValidOptStr(data, 'soldToTeamId', 128) &&
-        isValidOptStr(data, 'soldToTeamName', 120) &&
-        isValidOptStr(data, 'soldToTeamShortName', 12) &&
-        isValidOptInt(data, 'soldPricePaise') &&
         data.attemptCount is int && data.attemptCount >= 0 &&
         data.isRetained is bool &&
         data.isDemo is bool &&
