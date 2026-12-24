@@ -449,8 +449,11 @@ export function PlayersPage({
     }
 
     setBusy(true);
+    const pid = editing ? editing.id : makeSafeId('plr');
+    const basePaise = Math.trunc(Math.max(0, rupeesToPaise(basePriceRupees)));
+    const hasPrivateFields = Boolean(mobile.trim() || email.trim());
+    let finalPhotoUrl = photoUrl;
     try {
-      let finalPhotoUrl = photoUrl;
       if (cropFile) {
         try {
           const { blob } = await cropAndResizeImage(
@@ -469,10 +472,6 @@ export function PlayersPage({
           );
         }
       }
-
-      const pid = editing ? editing.id : makeSafeId('plr');
-      const basePaise = Math.trunc(Math.max(0, rupeesToPaise(basePriceRupees)));
-      const hasPrivateFields = Boolean(mobile.trim() || email.trim());
 
       const playerPayload = {
         tournamentId: tournament.id,
@@ -576,26 +575,44 @@ export function PlayersPage({
         err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : 'unknown';
       const msg = err instanceof Error ? err.message : 'Failed to save player.';
       if (msg.toLowerCase().includes('permission')) {
-        notify(
-          `Permission denied (${errCode}) saving player in tournament "${tournament.id}". Signed in as ${currentUser.email || 'unknown'} (verified: ${currentUser.emailVerified}). Please sign out and sign back in with Google.`,
-          'error'
-        );
+        const [tokenRes, adminProbe, trnProbe] = await Promise.allSettled([
+          currentUser.getIdTokenResult(false),
+          getDoc(doc(db, 'playerPrivate', 'diag_probe')),
+          getDoc(doc(db, 'tournaments', tournament.id)),
+        ]);
+        const claimsEmail =
+          tokenRes.status === 'fulfilled' ? String(tokenRes.value.claims.email || 'none') : 'err';
+        const claimsVerified =
+          tokenRes.status === 'fulfilled' ? String(tokenRes.value.claims.email_verified) : 'err';
+        const provider =
+          tokenRes.status === 'fulfilled'
+            ? String(
+                (tokenRes.value.claims.firebase as { sign_in_provider?: string } | undefined)
+                  ?.sign_in_provider || 'unknown'
+              )
+            : 'err';
+        const adminState =
+          adminProbe.status === 'fulfilled'
+            ? 'OK'
+            : `ERR(${(adminProbe.reason as { code?: string } | undefined)?.code || 'denied'})`;
+        const trnState =
+          trnProbe.status === 'fulfilled'
+            ? trnProbe.value.exists()
+              ? 'EXISTS'
+              : 'MISSING'
+            : `ERR(${(trnProbe.reason as { code?: string } | undefined)?.code || 'denied'})`;
+
+        const diag = `admin=${adminState} | trn=${trnState} | email=${claimsEmail} | verified=${claimsVerified} | provider=${provider} | edit=${Boolean(editing)} | priv=${hasPrivateFields} | role=${role} | status=${auctionStatus} | base=${basePaise} | photoLen=${(finalPhotoUrl || '').length} | demo=${Boolean(editing ? editing.isDemo : tournament.isDemo)}`;
+        console.error('Player permission diagnostic:', diag, {
+          errCode,
+          msg,
+          tournamentId: tournament.id,
+          playerId: pid,
+        });
+        notify(`Permission denied (${errCode}). Diag: ${diag}`, 'error');
       } else {
         notify(msg, 'error');
       }
-      console.error('Player save debug:', {
-        errCode,
-        msg,
-        tournamentId: tournament.id,
-        editing: Boolean(editing),
-        hasPrivate: Boolean(mobile.trim() || email.trim()),
-        basePricePaise: Math.trunc(Math.max(0, rupeesToPaise(basePriceRupees))),
-        role,
-        category,
-        auctionStatus,
-        isDemo: editing ? Boolean(editing.isDemo) : Boolean(tournament.isDemo),
-        photoUrlLen: (photoUrl || '').length,
-      });
       try {
         handleFirestoreError(err, editing ? OperationType.UPDATE : OperationType.CREATE, `players/${editing?.id || 'new'}`);
       } catch {
