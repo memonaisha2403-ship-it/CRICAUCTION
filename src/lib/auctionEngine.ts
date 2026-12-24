@@ -453,7 +453,7 @@ export async function placeBidAtomic(params: {
             : 'Bidding is not open right now.'
         );
       }
-      if (auction.timerEndsAtMs > 0 && nowMs > auction.timerEndsAtMs + 750) {
+      if (actorRole !== 'admin' && auction.timerEndsAtMs > 0 && nowMs > auction.timerEndsAtMs + 750) {
         throw new Error('The bidding countdown timer has expired.');
       }
 
@@ -518,15 +518,18 @@ export async function placeBidAtomic(params: {
         );
       }
 
-      // Timer auto-extension if bid lands inside threshold window
+      // Timer auto-extension if bid lands inside threshold window or after admin floor bid expiry
       let nextTimerEndsAtMs = auction.timerEndsAtMs;
-      if (
-        settings.timerExtensionSec > 0 &&
-        settings.extensionThresholdSec > 0 &&
-        auction.timerEndsAtMs > 0
-      ) {
+      const extSec = Math.max(10, settings.timerExtensionSec || settings.timerDurationSec || 15);
+      if (auction.timerEndsAtMs > 0) {
         const remainingMs = auction.timerEndsAtMs - nowMs;
-        if (remainingMs <= settings.extensionThresholdSec * 1000) {
+        if (remainingMs <= 0 && actorRole === 'admin') {
+          nextTimerEndsAtMs = nowMs + extSec * 1000;
+        } else if (
+          settings.timerExtensionSec > 0 &&
+          settings.extensionThresholdSec > 0 &&
+          remainingMs <= settings.extensionThresholdSec * 1000
+        ) {
           nextTimerEndsAtMs = nowMs + settings.timerExtensionSec * 1000;
         }
       }

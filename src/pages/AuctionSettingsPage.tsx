@@ -19,12 +19,12 @@ export function AuctionSettingsPage({ tournament, settings, teams = [] }: Auctio
   const [startingPurse, setStartingPurse] = useState('1000000');
   const [minSquad, setMinSquad] = useState('4');
   const [maxSquad, setMaxSquad] = useState('12');
-  const [minIncrement, setMinIncrement] = useState('5000');
-  const [reservePerSlot, setReservePerSlot] = useState('30000');
+  const [minIncrement, setMinIncrement] = useState('1000');
+  const [reservePerSlot, setReservePerSlot] = useState('0');
   const [maxBid, setMaxBid] = useState('0');
   const [timerDuration, setTimerDuration] = useState('30');
-  const [timerExtension, setTimerExtension] = useState('10');
-  const [extensionThreshold, setExtensionThreshold] = useState('8');
+  const [timerExtension, setTimerExtension] = useState('15');
+  const [extensionThreshold, setExtensionThreshold] = useState('10');
   const [maxOverseas, setMaxOverseas] = useState('4');
   const [retentionEnabled, setRetentionEnabled] = useState(false);
   const [maxRetentions, setMaxRetentions] = useState('2');
@@ -34,12 +34,12 @@ export function AuctionSettingsPage({ tournament, settings, teams = [] }: Auctio
   const [maxAttempts, setMaxAttempts] = useState('3');
   const [publicShowPurse, setPublicShowPurse] = useState(true);
   const [mode, setMode] = useState<AuctionMode>('live');
-  const [tier1UpTo, setTier1UpTo] = useState('100000');
-  const [tier1Inc, setTier1Inc] = useState('5000');
-  const [tier2UpTo, setTier2UpTo] = useState('300000');
-  const [tier2Inc, setTier2Inc] = useState('10000');
-  const [tier3UpTo, setTier3UpTo] = useState('1000000');
-  const [tier3Inc, setTier3Inc] = useState('25000');
+  const [tier1UpTo, setTier1UpTo] = useState('');
+  const [tier1Inc, setTier1Inc] = useState('');
+  const [tier2UpTo, setTier2UpTo] = useState('');
+  const [tier2Inc, setTier2Inc] = useState('');
+  const [tier3UpTo, setTier3UpTo] = useState('');
+  const [tier3Inc, setTier3Inc] = useState('');
 
   useEffect(() => {
     if (!settings) return;
@@ -61,18 +61,13 @@ export function AuctionSettingsPage({ tournament, settings, teams = [] }: Auctio
     setMaxAttempts(String(settings.maxReauctionAttempts || 3));
     setPublicShowPurse(settings.publicShowPurse);
     setMode(settings.mode || 'live');
-    if (settings.customIncrements && settings.customIncrements[0]) {
-      setTier1UpTo(String(paiseToRupees(settings.customIncrements[0].upToPaise)));
-      setTier1Inc(String(paiseToRupees(settings.customIncrements[0].incrementPaise)));
-    }
-    if (settings.customIncrements && settings.customIncrements[1]) {
-      setTier2UpTo(String(paiseToRupees(settings.customIncrements[1].upToPaise)));
-      setTier2Inc(String(paiseToRupees(settings.customIncrements[1].incrementPaise)));
-    }
-    if (settings.customIncrements && settings.customIncrements[2]) {
-      setTier3UpTo(String(paiseToRupees(settings.customIncrements[2].upToPaise)));
-      setTier3Inc(String(paiseToRupees(settings.customIncrements[2].incrementPaise)));
-    }
+    const tiers = settings.customIncrements || [];
+    setTier1UpTo(tiers[0] ? String(paiseToRupees(tiers[0].upToPaise)) : '');
+    setTier1Inc(tiers[0] ? String(paiseToRupees(tiers[0].incrementPaise)) : '');
+    setTier2UpTo(tiers[1] ? String(paiseToRupees(tiers[1].upToPaise)) : '');
+    setTier2Inc(tiers[1] ? String(paiseToRupees(tiers[1].incrementPaise)) : '');
+    setTier3UpTo(tiers[2] ? String(paiseToRupees(tiers[2].upToPaise)) : '');
+    setTier3Inc(tiers[2] ? String(paiseToRupees(tiers[2].incrementPaise)) : '');
   }, [settings]);
 
   if (!tournament) {
@@ -90,10 +85,10 @@ export function AuctionSettingsPage({ tournament, settings, teams = [] }: Auctio
       const minSq = Math.max(0, parseInt(minSquad, 10) || 0);
       const maxSq = Math.max(minSq, parseInt(maxSquad, 10) || minSq);
       const customIncrements = [
-        { upToPaise: Math.max(0, rupeesToPaise(tier1UpTo)), incrementPaise: Math.max(100, rupeesToPaise(tier1Inc)) },
-        { upToPaise: Math.max(0, rupeesToPaise(tier2UpTo)), incrementPaise: Math.max(100, rupeesToPaise(tier2Inc)) },
-        { upToPaise: Math.max(0, rupeesToPaise(tier3UpTo)), incrementPaise: Math.max(100, rupeesToPaise(tier3Inc)) },
-      ].filter((t) => t.upToPaise > 0);
+        { upToPaise: Math.max(0, rupeesToPaise(tier1UpTo)), incrementPaise: Math.max(0, rupeesToPaise(tier1Inc)) },
+        { upToPaise: Math.max(0, rupeesToPaise(tier2UpTo)), incrementPaise: Math.max(0, rupeesToPaise(tier2Inc)) },
+        { upToPaise: Math.max(0, rupeesToPaise(tier3UpTo)), incrementPaise: Math.max(0, rupeesToPaise(tier3Inc)) },
+      ].filter((t) => t.upToPaise > 0 && t.incrementPaise > 0);
 
       await setDoc(doc(db, 'auctionSettings', tournament.id), {
         tournamentId: tournament.id,

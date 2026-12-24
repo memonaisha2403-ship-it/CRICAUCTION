@@ -28,7 +28,15 @@ import {
   reauctionPlayersAtomic,
   closeAuction,
 } from '../lib/auctionEngine';
-import { formatMoney, getNextValidBidPaise, calculateMaxSafeBid } from '../lib/money';
+import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import {
+  formatMoney,
+  getNextValidBidPaise,
+  getRequiredIncrementPaise,
+  calculateMaxSafeBid,
+  paiseToRupees,
+} from '../lib/money';
 import { useCountdown } from '../hooks/useCountdown';
 import { PlayerImage } from '../components/PlayerImage';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -233,6 +241,40 @@ export function LiveAuctioneerPage({
       } else {
         notify(res.error || 'Bid rejected.', 'error');
       }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSetFlatIncrement = async (rupees: number) => {
+    setBusy(true);
+    try {
+      const incPaise = Math.max(100, Math.trunc(rupees * 100));
+      await updateDoc(doc(db, 'auctionSettings', tournament.id), {
+        minBidIncrementPaise: incPaise,
+        customIncrements: [],
+        categoryIncrements: {},
+        updatedAt: serverTimestamp(),
+      });
+      notify(`Bid increment set to +${formatMoney(incPaise, sym)} after every bid.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not update bid increment.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearReserve = async () => {
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, 'auctionSettings', tournament.id), {
+        reservePerSlotPaise: 0,
+        maxBidPaise: 0,
+        updatedAt: serverTimestamp(),
+      });
+      notify('Removed slot reserve & max bid cap — all teams can now bid their full remaining purse.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not update reserve rule.', 'error');
     } finally {
       setBusy(false);
     }
@@ -664,67 +706,135 @@ export function LiveAuctioneerPage({
           </div>
 
           {/* Team Purse & Floor Bid Paddle Grid */}
-          <div className="bg-[#111D35] border border-slate-800 rounded-xl p-5">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="font-display text-base font-semibold text-white">
-                Team Balances & Floor Bid Paddles
-              </h3>
-              <span className="text-xs text-slate-400">
-                Click a team to register a floor bid
-              </span>
-            </div>
-            <div className="grid sm:grid-cols-2 gap-3">
-              {teams.map((t) => {
-                const isLeading = auction?.highestTeamId === t.id && (auction?.bidCount || 0) > 0;
-                const safe = calculateMaxSafeBid(t, settings);
-                const canBid =
-                  Boolean(activePlayer) &&
-                  isBidding &&
-                  !isLeading &&
-                  t.squadCount < t.maxSquadSize &&
-                  nextBidInfo.nextBidPaise <= safe.maxSafeBidPaise;
-                return (
-                  <div
-                    key={t.id}
-                    className={`p-3.5 rounded-lg border transition-colors ${
-                      isLeading
-                        ? 'bg-[#EAB308]/10 border-[#EAB308]/60'
-                        : 'bg-[#0B1426] border-slate-800'
-                    }`}
+          <div className="bg-[#111D35] border border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-semibold text-white">
+                  Team Balances &amp; Floor Bid Paddles
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Every team can bid in turn · Current step: +{formatMoney(
+                    getRequiredIncrementPaise(
+                      auction?.currentBidPaise || 0,
+                      activePlayer?.category,
+                      settings
+                    ),
+                    sym
+                  )}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[1000, 2000, 5000, 10000].map((amt) => {
+                  const activeInc =
+                    (!settings.customIncrements || settings.customIncrements.length === 0) &&
+                    paiseToRupees(settings.minBidIncrementPaise) === amt;
+                  return (
+                    <button
+                      key={amt}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleSetFlatIncrement(amt)}
+                      className={`px-2 py-1 text-[11px] font-mono rounded border cursor-pointer disabled:opacity-50 ${
+                        activeInc
+                          ? 'bg-[#2563EB] border-[#3B82F6] text-white'
+                          : 'bg-[#0B1426] border-slate-700 text-slate-300 hover:text-white'
+                      }`}
+                      title={`Set flat +${sym}${amt} increment after every bid`}
+                    >
+                      +{sym}{amt.toLocaleString('en-IN')}
+                    </button>
+                  );
+                })}
+                {((settings.reservePerSlotPaise || 0) > 0 || (settings.maxBidPaise || 0) > 0) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleClearReserve}
+                    className="px-2.5 py-1 text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 text-amber-300 rounded cursor-pointer disabled:opacity-50"
                   >
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="w-7 h-7 rounded text-[10px] font-bold text-white flex items-center justify-center shrink-0"
-                          style={{ backgroundColor: t.primaryColor || '#2563EB' }}
-                        >
-                          {t.shortName}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-white truncate">{t.name}</div>
-                          <div className="text-[11px] text-slate-400 tabular-nums">
-                            Squad {t.squadCount}/{t.maxSquadSize} · Safe max {formatMoney(safe.maxSafeBidPaise, sym)}
+                    Unlock Full Purse
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {teams.length === 0 ? (
+              <p className="text-xs text-slate-400 py-4 text-center">
+                No teams added yet. Go to Team Management to add teams before bidding.
+              </p>
+            ) : (
+              <div className="grid sm:grid-cols-2 gap-3">
+                {teams.map((t) => {
+                  const isLeading = auction?.highestTeamId === t.id && (auction?.bidCount || 0) > 0;
+                  const safe = calculateMaxSafeBid(t, settings);
+                  const overseasFull =
+                    Boolean(activePlayer?.isOverseas) &&
+                    settings.maxOverseasPlayers > 0 &&
+                    (t.overseasCount || 0) >= settings.maxOverseasPlayers;
+                  const squadFull = t.squadCount >= t.maxSquadSize;
+                  const purseShort = nextBidInfo.nextBidPaise > t.remainingPursePaise;
+                  const reserveBlocked = !purseShort && nextBidInfo.nextBidPaise > safe.maxSafeBidPaise;
+
+                  let blockReason = '';
+                  if (!activePlayer) blockReason = 'Open a player first';
+                  else if (!isBidding) blockReason = isPaused ? 'Paused — click Resume' : 'Click Start Bidding';
+                  else if (isLeading) blockReason = 'Leading — waiting for another team';
+                  else if (squadFull) blockReason = `Squad full (${t.squadCount}/${t.maxSquadSize})`;
+                  else if (overseasFull) blockReason = `Overseas limit (${settings.maxOverseasPlayers})`;
+                  else if (purseShort) blockReason = `Low purse (${formatMoney(t.remainingPursePaise, sym)} left)`;
+                  else if (reserveBlocked) blockReason = `Reserve lock (safe max ${formatMoney(safe.maxSafeBidPaise, sym)})`;
+
+                  const canBid = blockReason === '';
+                  return (
+                    <div
+                      key={t.id}
+                      className={`p-3.5 rounded-lg border transition-colors ${
+                        isLeading
+                          ? 'bg-[#EAB308]/10 border-[#EAB308]/60'
+                          : canBid
+                            ? 'bg-[#0B1426] border-[#2563EB]/45'
+                            : 'bg-[#0B1426] border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-7 h-7 rounded text-[10px] font-bold text-white flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: t.primaryColor || '#2563EB' }}
+                          >
+                            {t.shortName}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-white truncate">{t.name}</div>
+                            <div className="text-[11px] text-slate-400 tabular-nums">
+                              Squad {t.squadCount}/{t.maxSquadSize} · Safe max {formatMoney(safe.maxSafeBidPaise, sym)}
+                            </div>
                           </div>
                         </div>
                       </div>
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                        <div className="min-w-0">
+                          <div className="font-mono text-sm font-bold text-[#60A5FA] tabular-nums">
+                            {formatMoney(t.remainingPursePaise, sym)}
+                          </div>
+                          {blockReason && !isLeading && (
+                            <div className="text-[10px] text-amber-400 truncate">{blockReason}</div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!canBid || busy}
+                          onClick={() => handleProxyBid(t.id)}
+                          className="px-3 py-1.5 text-xs font-semibold bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                        >
+                          {isLeading ? 'Leading' : `Bid ${formatMoney(nextBidInfo.nextBidPaise, sym)}`}
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
-                      <span className="font-mono text-sm font-bold text-[#60A5FA] tabular-nums">
-                        {formatMoney(t.remainingPursePaise, sym)}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={!canBid || busy}
-                        onClick={() => handleProxyBid(t.id)}
-                        className="px-3 py-1.5 text-xs font-semibold bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap"
-                      >
-                        {isLeading ? 'Leading' : `Bid ${formatMoney(nextBidInfo.nextBidPaise, sym)}`}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Live Bid History */}
