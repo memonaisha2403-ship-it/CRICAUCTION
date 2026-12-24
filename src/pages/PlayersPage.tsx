@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   doc,
+  setDoc,
   updateDoc,
   writeBatch,
   serverTimestamp,
@@ -470,40 +471,42 @@ export function PlayersPage({
       }
 
       const pid = editing ? editing.id : makeSafeId('plr');
-      const basePaise = Math.max(0, rupeesToPaise(basePriceRupees));
-      const batch = writeBatch(db);
+      const basePaise = Math.trunc(Math.max(0, rupeesToPaise(basePriceRupees)));
+      const hasPrivateFields = Boolean(mobile.trim() || email.trim());
 
       const playerPayload = {
         tournamentId: tournament.id,
         playerCode: finalCode.slice(0, 40),
         name: name.trim().slice(0, 120),
-        photoUrl: finalPhotoUrl.trim().slice(0, 1000),
-        jerseyNumber: Math.max(0, Math.min(999, parseInt(jerseyNumber, 10) || 0)),
-        age: Math.max(10, Math.min(75, parseInt(age, 10) || 24)),
+        photoUrl: (finalPhotoUrl || '').trim().slice(0, 1000),
+        jerseyNumber: Math.trunc(Math.max(0, Math.min(999, parseInt(jerseyNumber, 10) || 0))),
+        age: Math.trunc(Math.max(10, Math.min(75, parseInt(age, 10) || 24))),
         dateOfBirth: dateOfBirth.trim().slice(0, 40),
         gender: gender.trim().slice(0, 24),
         city: city.trim().slice(0, 80),
         state: stateName.trim().slice(0, 80),
         country: country.trim().slice(0, 80) || 'India',
-        isOverseas,
+        isOverseas: Boolean(isOverseas),
         role: role.trim().slice(0, 60) || 'Batsman',
         secondaryRole: secondaryRole.trim().slice(0, 60),
         preferredRole: preferredRole.trim().slice(0, 60),
-        isWicketKeeper: isWicketKeeper || role.trim() === 'Wicket Keeper',
+        isWicketKeeper: Boolean(isWicketKeeper || role.trim() === 'Wicket Keeper'),
         experienceLevel: experienceLevel.trim().slice(0, 60),
         battingStyle: battingStyle.trim().slice(0, 60),
         bowlingStyle: bowlingStyle.trim().slice(0, 60),
         category: category.trim().slice(0, 60) || 'Gold',
         auctionGroup: auctionGroup.trim().slice(0, 60),
         basePricePaise: basePaise,
-        originalBasePricePaise: editing ? editing.originalBasePricePaise : basePaise,
+        originalBasePricePaise: editing
+          ? Math.trunc(Math.max(0, editing.originalBasePricePaise ?? basePaise))
+          : basePaise,
         previousTeam: previousTeam.trim().slice(0, 120),
-        matches: Math.max(0, parseInt(matches, 10) || 0),
-        runs: Math.max(0, parseInt(runs, 10) || 0),
+        matches: Math.trunc(Math.max(0, parseInt(matches, 10) || 0)),
+        runs: Math.trunc(Math.max(0, parseInt(runs, 10) || 0)),
         highestScore: highestScore.trim().slice(0, 40),
         battingAverage: Math.max(0, parseFloat(battingAverage) || 0),
         strikeRate: Math.max(0, parseFloat(strikeRate) || 0),
-        wickets: Math.max(0, parseInt(wickets, 10) || 0),
+        wickets: Math.trunc(Math.max(0, parseInt(wickets, 10) || 0)),
         bowlingAverage: Math.max(0, parseFloat(bowlingAverage) || 0),
         bestBowling: bestBowling.trim().slice(0, 40),
         economyRate: Math.max(0, parseFloat(economyRate) || 0),
@@ -513,29 +516,48 @@ export function PlayersPage({
         soldToTeamId: editing ? editing.soldToTeamId || '' : '',
         soldToTeamName: editing ? editing.soldToTeamName || '' : '',
         soldToTeamShortName: editing ? editing.soldToTeamShortName || '' : '',
-        soldPricePaise: editing ? editing.soldPricePaise || 0 : 0,
-        attemptCount: editing ? editing.attemptCount || 0 : 0,
-        isRetained: editing ? editing.isRetained || false : false,
-        isDemo: editing ? editing.isDemo : tournament.isDemo,
+        soldPricePaise: editing ? Math.trunc(Math.max(0, editing.soldPricePaise || 0)) : 0,
+        attemptCount: editing ? Math.trunc(Math.max(0, editing.attemptCount || 0)) : 0,
+        isRetained: editing ? Boolean(editing.isRetained) : false,
+        isDemo: editing ? Boolean(editing.isDemo) : Boolean(tournament.isDemo),
         updatedAt: serverTimestamp(),
       };
 
-      if (editing) {
-        batch.update(doc(db, 'players', pid), playerPayload);
-      } else {
-        batch.set(doc(db, 'players', pid), { ...playerPayload, createdAt: serverTimestamp() });
+      const commitPlayer = async () => {
+        if (hasPrivateFields) {
+          const batch = writeBatch(db);
+          if (editing) {
+            batch.update(doc(db, 'players', pid), playerPayload);
+          } else {
+            batch.set(doc(db, 'players', pid), { ...playerPayload, createdAt: serverTimestamp() });
+          }
+          batch.set(doc(db, 'playerPrivate', pid), {
+            tournamentId: tournament.id,
+            mobile: mobile.trim().slice(0, 40),
+            email: email.trim().slice(0, 200),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+        } else if (editing) {
+          await updateDoc(doc(db, 'players', pid), playerPayload);
+        } else {
+          await setDoc(doc(db, 'players', pid), { ...playerPayload, createdAt: serverTimestamp() });
+        }
+      };
+
+      try {
+        await commitPlayer();
+      } catch (firstErr) {
+        const firstMsg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+        if (firstMsg.includes('permission')) {
+          // Force-refresh ID token once in case email_verified / claims were stale, then retry
+          await currentUser.getIdToken(true).catch(() => {});
+          await commitPlayer();
+        } else {
+          throw firstErr;
+        }
       }
 
-      if (mobile.trim() || email.trim()) {
-        batch.set(doc(db, 'playerPrivate', pid), {
-          tournamentId: tournament.id,
-          mobile: mobile.trim().slice(0, 40),
-          email: email.trim().slice(0, 200),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      await batch.commit();
       notify(editing ? 'Player updated.' : `${name.trim()} added to roster.`, 'success');
       if (!editing && keepOpenAfterSave) {
         const nextNum = players.length + 2;
@@ -550,15 +572,30 @@ export function PlayersPage({
         closeForm();
       }
     } catch (err) {
+      const errCode =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : 'unknown';
       const msg = err instanceof Error ? err.message : 'Failed to save player.';
       if (msg.toLowerCase().includes('permission')) {
         notify(
-          `Permission denied saving player. Confirm you are signed in via Google as admin (aynulwebsite@gmail.com). Currently signed in as ${currentUser.email || 'unknown'} (verified: ${currentUser.emailVerified}).`,
+          `Permission denied (${errCode}) saving player in tournament "${tournament.id}". Signed in as ${currentUser.email || 'unknown'} (verified: ${currentUser.emailVerified}). Please sign out and sign back in with Google.`,
           'error'
         );
       } else {
         notify(msg, 'error');
       }
+      console.error('Player save debug:', {
+        errCode,
+        msg,
+        tournamentId: tournament.id,
+        editing: Boolean(editing),
+        hasPrivate: Boolean(mobile.trim() || email.trim()),
+        basePricePaise: Math.trunc(Math.max(0, rupeesToPaise(basePriceRupees))),
+        role,
+        category,
+        auctionStatus,
+        isDemo: editing ? Boolean(editing.isDemo) : Boolean(tournament.isDemo),
+        photoUrlLen: (photoUrl || '').length,
+      });
       try {
         handleFirestoreError(err, editing ? OperationType.UPDATE : OperationType.CREATE, `players/${editing?.id || 'new'}`);
       } catch {

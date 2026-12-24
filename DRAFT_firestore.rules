@@ -29,7 +29,9 @@ service cloud.firestore {
     }
 
     function isBootstrapAdmin() {
-      return isVerified() && request.auth.token.email == 'aynulwebsite@gmail.com';
+      return isVerified() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'aynulwebsite@gmail.com';
     }
 
     function isAdmin() {
@@ -545,7 +547,7 @@ service cloud.firestore {
       allow get: if isValidId(teamId);
       allow list: if isAdmin() || existing().tournamentId != '';
       allow create: if isAdmin() && isValidId(teamId) && isValidTeam(incoming()) &&
-        existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) &&
+        (exists(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) || existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tournamentId))) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(teamId) && isValidTeam(incoming()) &&
         incoming().tournamentId == existing().tournamentId &&
@@ -579,7 +581,7 @@ service cloud.firestore {
       allow get: if isValidId(playerId);
       allow list: if isAdmin() || existing().tournamentId != '';
       allow create: if isAdmin() && isValidId(playerId) && isValidPlayer(incoming()) &&
-        existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) &&
+        (exists(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) || existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tournamentId))) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(playerId) && isValidPlayer(incoming()) &&
         incoming().tournamentId == existing().tournamentId &&
@@ -592,7 +594,7 @@ service cloud.firestore {
       allow get: if isValidId(categoryId);
       allow list: if isAdmin() || existing().tournamentId != '';
       allow create: if isAdmin() && isValidId(categoryId) && isValidPlayerCategory(incoming()) &&
-        existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) &&
+        (exists(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) || existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tournamentId))) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(categoryId) && isValidPlayerCategory(incoming()) &&
         incoming().tournamentId == existing().tournamentId &&
@@ -613,7 +615,7 @@ service cloud.firestore {
       allow get: if isValidId(auctionId);
       allow list: if isAdmin() || existing().tournamentId != '';
       allow create: if isAdmin() && isValidId(auctionId) && isValidAuction(incoming()) &&
-        existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) &&
+        (exists(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) || existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tournamentId))) &&
         incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(auctionId) && isValidAuction(incoming()) && (
         (isAdmin() && incoming().tournamentId == existing().tournamentId && incoming().updatedAt == request.time) ||
