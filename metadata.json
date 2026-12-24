@@ -1,0 +1,6 @@
+{
+  "name": "CrestBid — Cricket Player Auction Platform",
+  "description": "Real-time professional cricket player auction management software with live bidding, atomic purse calculations, role-based portals, LED display, and OBS overlays.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

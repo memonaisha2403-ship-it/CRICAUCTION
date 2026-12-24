@@ -1,0 +1,682 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Primitives ----------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'aynulwebsite@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptInt(data, key) {
+      return !(key in data) || (data[key] is int && data[key] >= 0);
+    }
+
+    function isValidOptNum(data, key) {
+      return !(key in data) || (data[key] is number && data[key] >= 0);
+    }
+
+    function isValidOptBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() <= 200 &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'assignedTeamId', 'assignedTournamentId', 'photoUrl', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.role in ['admin', 'owner', 'spectator'] &&
+        isValidOptStr(data, 'assignedTeamId', 128) &&
+        isValidOptStr(data, 'assignedTournamentId', 128) &&
+        isValidOptStr(data, 'photoUrl', 1000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOwnerInvite(data) {
+      return data.keys().hasAll(['emailKey', 'email', 'ownerName', 'teamId', 'teamName', 'tournamentId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['emailKey', 'email', 'ownerName', 'teamId', 'teamName', 'tournamentId', 'linkedUid', 'username', 'mobile', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.emailKey) &&
+        data.email is string && data.email.size() <= 200 &&
+        data.ownerName is string && data.ownerName.size() <= 120 &&
+        isValidId(data.teamId) &&
+        data.teamName is string && data.teamName.size() <= 120 &&
+        isValidId(data.tournamentId) &&
+        isValidOptStr(data, 'linkedUid', 128) &&
+        isValidOptStr(data, 'username', 80) &&
+        isValidOptStr(data, 'mobile', 40) &&
+        (!('status' in data) || data.status in ['active', 'deactivated']) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTournament(data) {
+      return data.keys().hasAll(['name', 'season', 'currency', 'currencySymbol', 'status', 'isPublic', 'publicShowPurse', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'season', 'venue', 'location', 'startDate', 'endDate', 'auctionDate', 'maxTeams', 'maxPlayers', 'minSquadSize', 'maxSquadSize', 'startingPursePaise', 'description', 'currency', 'currencySymbol', 'status', 'logoUrl', 'bannerUrl', 'accentColor', 'isPublic', 'publicShowPurse', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
+        data.season is string && data.season.size() <= 40 &&
+        isValidOptStr(data, 'venue', 160) &&
+        isValidOptStr(data, 'location', 160) &&
+        isValidOptStr(data, 'startDate', 40) &&
+        isValidOptStr(data, 'endDate', 40) &&
+        isValidOptStr(data, 'auctionDate', 40) &&
+        isValidOptInt(data, 'maxTeams') &&
+        isValidOptInt(data, 'maxPlayers') &&
+        isValidOptInt(data, 'minSquadSize') &&
+        isValidOptInt(data, 'maxSquadSize') &&
+        isValidOptInt(data, 'startingPursePaise') &&
+        isValidOptStr(data, 'description', 1000) &&
+        data.currency is string && data.currency.size() <= 12 &&
+        data.currencySymbol is string && data.currencySymbol.size() <= 8 &&
+        data.status in ['Draft', 'Registration Open', 'Ready', 'Ready for Auction', 'Live', 'Auction Live', 'Completed'] &&
+        isValidOptStr(data, 'logoUrl', 1000) &&
+        isValidOptStr(data, 'bannerUrl', 1000) &&
+        isValidOptStr(data, 'accentColor', 16) &&
+        data.isPublic is bool &&
+        data.publicShowPurse is bool &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuctionSettings(data) {
+      return data.keys().hasAll(['tournamentId', 'startingPursePaise', 'minSquadSize', 'maxSquadSize', 'minBidIncrementPaise', 'timerDurationSec', 'timerExtensionSec', 'extensionThresholdSec', 'maxOverseasPlayers', 'maxBidPaise', 'reservePerSlotPaise', 'retentionEnabled', 'rtmEnabled', 'reauctionEnabled', 'currencySymbol', 'publicShowPurse', 'mode', 'updatedAt']) &&
+        data.keys().hasOnly(['tournamentId', 'startingPursePaise', 'minSquadSize', 'maxSquadSize', 'minBidIncrementPaise', 'customIncrements', 'categoryIncrements', 'timerDurationSec', 'timerExtensionSec', 'extensionThresholdSec', 'maxOverseasPlayers', 'roleLimits', 'categoryLimits', 'maxBidPaise', 'reservePerSlotPaise', 'retentionEnabled', 'maxRetentions', 'rtmEnabled', 'maxRtmPerTeam', 'reauctionEnabled', 'maxReauctionAttempts', 'currencySymbol', 'publicShowPurse', 'mode', 'updatedAt']) &&
+        isValidId(data.tournamentId) &&
+        data.startingPursePaise is int && data.startingPursePaise >= 0 &&
+        data.minSquadSize is int && data.minSquadSize >= 0 && data.minSquadSize <= 50 &&
+        data.maxSquadSize is int && data.maxSquadSize >= data.minSquadSize && data.maxSquadSize <= 60 &&
+        data.minBidIncrementPaise is int && data.minBidIncrementPaise > 0 &&
+        (!('customIncrements' in data) || (data.customIncrements is list && data.customIncrements.size() <= 10)) &&
+        (!('categoryIncrements' in data) || data.categoryIncrements is map) &&
+        data.timerDurationSec is int && data.timerDurationSec >= 5 && data.timerDurationSec <= 300 &&
+        data.timerExtensionSec is int && data.timerExtensionSec >= 0 && data.timerExtensionSec <= 60 &&
+        data.extensionThresholdSec is int && data.extensionThresholdSec >= 0 && data.extensionThresholdSec <= 60 &&
+        data.maxOverseasPlayers is int && data.maxOverseasPlayers >= 0 && data.maxOverseasPlayers <= 30 &&
+        (!('roleLimits' in data) || data.roleLimits is map) &&
+        (!('categoryLimits' in data) || data.categoryLimits is map) &&
+        data.maxBidPaise is int && data.maxBidPaise >= 0 &&
+        data.reservePerSlotPaise is int && data.reservePerSlotPaise >= 0 &&
+        data.retentionEnabled is bool &&
+        isValidOptInt(data, 'maxRetentions') &&
+        data.rtmEnabled is bool &&
+        isValidOptInt(data, 'maxRtmPerTeam') &&
+        data.reauctionEnabled is bool &&
+        isValidOptInt(data, 'maxReauctionAttempts') &&
+        data.currencySymbol is string && data.currencySymbol.size() <= 8 &&
+        data.publicShowPurse is bool &&
+        data.mode in ['live', 'draft'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeam(data) {
+      return data.keys().hasAll(['tournamentId', 'name', 'shortName', 'primaryColor', 'ownerName', 'ownerUid', 'startingPursePaise', 'spentPaise', 'retentionCostPaise', 'adjustmentsPaise', 'remainingPursePaise', 'squadCount', 'overseasCount', 'minSquadSize', 'maxSquadSize', 'isDemo', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['tournamentId', 'name', 'shortName', 'logoUrl', 'bannerUrl', 'primaryColor', 'secondaryColor', 'status', 'ownerName', 'ownerUid', 'startingPursePaise', 'spentPaise', 'retentionCostPaise', 'adjustmentsPaise', 'remainingPursePaise', 'squadCount', 'overseasCount', 'minSquadSize', 'maxSquadSize', 'rtmRemaining', 'description', 'isDemo', 'createdAt', 'updatedAt']) &&
+        isValidId(data.tournamentId) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.shortName is string && data.shortName.size() >= 2 && data.shortName.size() <= 10 &&
+        isValidOptStr(data, 'logoUrl', 1000) &&
+        isValidOptStr(data, 'bannerUrl', 1000) &&
+        data.primaryColor is string && data.primaryColor.size() <= 16 &&
+        isValidOptStr(data, 'secondaryColor', 16) &&
+        (!('status' in data) || data.status in ['Active', 'Inactive']) &&
+        data.ownerName is string && data.ownerName.size() <= 120 &&
+        data.ownerUid is string && data.ownerUid.size() <= 128 &&
+        data.startingPursePaise is int && data.startingPursePaise >= 0 &&
+        data.spentPaise is int && data.spentPaise >= 0 &&
+        data.retentionCostPaise is int && data.retentionCostPaise >= 0 &&
+        data.adjustmentsPaise is int &&
+        data.remainingPursePaise is int && data.remainingPursePaise >= 0 &&
+        data.squadCount is int && data.squadCount >= 0 && data.squadCount <= 60 &&
+        data.overseasCount is int && data.overseasCount >= 0 && data.overseasCount <= 60 &&
+        data.minSquadSize is int && data.minSquadSize >= 0 &&
+        data.maxSquadSize is int && data.maxSquadSize >= data.minSquadSize &&
+        isValidOptInt(data, 'rtmRemaining') &&
+        isValidOptStr(data, 'description', 600) &&
+        data.isDemo is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeamPrivate(data) {
+      return data.keys().hasAll(['tournamentId', 'ownerUid', 'ownerEmail', 'updatedAt']) &&
+        data.keys().hasOnly(['tournamentId', 'ownerUid', 'ownerEmail', 'ownerPhone', 'updatedAt']) &&
+        isValidId(data.tournamentId) &&
+        data.ownerUid is string && data.ownerUid.size() <= 128 &&
+        data.ownerEmail is string && data.ownerEmail.size() <= 200 &&
+        isValidOptStr(data, 'ownerPhone', 40) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlayer(data) {
+      return data.keys().hasAll(['tournamentId', 'playerCode', 'name', 'jerseyNumber', 'age', 'country', 'isOverseas', 'role', 'category', 'basePricePaise', 'originalBasePricePaise', 'auctionStatus', 'attemptCount', 'isRetained', 'isDemo', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['tournamentId', 'playerCode', 'name', 'photoUrl', 'jerseyNumber', 'age', 'dateOfBirth', 'gender', 'city', 'state', 'country', 'isOverseas', 'role', 'secondaryRole', 'preferredRole', 'isWicketKeeper', 'experienceLevel', 'battingStyle', 'bowlingStyle', 'category', 'auctionGroup', 'basePricePaise', 'originalBasePricePaise', 'previousTeam', 'matches', 'runs', 'highestScore', 'battingAverage', 'strikeRate', 'wickets', 'bowlingAverage', 'bestBowling', 'economyRate', 'description', 'registrationStatus', 'auctionStatus', 'soldToTeamId', 'soldToTeamName', 'soldToTeamShortName', 'soldPricePaise', 'attemptCount', 'isRetained', 'isDemo', 'createdAt', 'updatedAt']) &&
+        isValidId(data.tournamentId) &&
+        data.playerCode is string && data.playerCode.size() <= 40 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        isValidOptStr(data, 'photoUrl', 1000) &&
+        data.jerseyNumber is int && data.jerseyNumber >= 0 && data.jerseyNumber <= 999 &&
+        data.age is int && data.age >= 10 && data.age <= 75 &&
+        isValidOptStr(data, 'dateOfBirth', 40) &&
+        isValidOptStr(data, 'gender', 24) &&
+        isValidOptStr(data, 'city', 80) &&
+        isValidOptStr(data, 'state', 80) &&
+        data.country is string && data.country.size() <= 80 &&
+        data.isOverseas is bool &&
+        data.role is string && data.role.size() <= 60 &&
+        isValidOptStr(data, 'secondaryRole', 60) &&
+        isValidOptStr(data, 'preferredRole', 60) &&
+        isValidOptBool(data, 'isWicketKeeper') &&
+        isValidOptStr(data, 'experienceLevel', 60) &&
+        isValidOptStr(data, 'battingStyle', 60) &&
+        isValidOptStr(data, 'bowlingStyle', 60) &&
+        data.category is string && data.category.size() <= 60 &&
+        isValidOptStr(data, 'auctionGroup', 60) &&
+        data.basePricePaise is int && data.basePricePaise >= 0 &&
+        data.originalBasePricePaise is int && data.originalBasePricePaise >= 0 &&
+        isValidOptStr(data, 'previousTeam', 120) &&
+        isValidOptInt(data, 'matches') &&
+        isValidOptInt(data, 'runs') &&
+        isValidOptStr(data, 'highestScore', 40) &&
+        isValidOptNum(data, 'battingAverage') &&
+        isValidOptNum(data, 'strikeRate') &&
+        isValidOptInt(data, 'wickets') &&
+        isValidOptNum(data, 'bowlingAverage') &&
+        isValidOptStr(data, 'bestBowling', 40) &&
+        isValidOptNum(data, 'economyRate') &&
+        isValidOptStr(data, 'description', 800) &&
+        isValidOptStr(data, 'registrationStatus', 40) &&
+        data.auctionStatus in ['Registered', 'Approved', 'Yet to Auction', 'Live', 'Sold', 'Unsold', 'Withdrawn'] &&
+        isValidOptStr(data, 'soldToTeamId', 128) &&
+        isValidOptStr(data, 'soldToTeamName', 120) &&
+        isValidOptStr(data, 'soldToTeamShortName', 12) &&
+        isValidOptInt(data, 'soldPricePaise') &&
+        data.attemptCount is int && data.attemptCount >= 0 &&
+        data.isRetained is bool &&
+        data.isDemo is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerCategory(data) {
+      return data.keys().hasAll(['tournamentId', 'name', 'defaultBasePricePaise', 'bidIncrementPaise', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['tournamentId', 'name', 'description', 'defaultBasePricePaise', 'bidIncrementPaise', 'maxPerTeam', 'color', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        isValidId(data.tournamentId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        isValidOptStr(data, 'description', 400) &&
+        data.defaultBasePricePaise is int && data.defaultBasePricePaise >= 0 &&
+        data.bidIncrementPaise is int && data.bidIncrementPaise >= 0 &&
+        isValidOptInt(data, 'maxPerTeam') &&
+        isValidOptStr(data, 'color', 16) &&
+        data.sortOrder is int && data.sortOrder >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerPrivate(data) {
+      return data.keys().hasAll(['tournamentId', 'updatedAt']) &&
+        data.keys().hasOnly(['tournamentId', 'mobile', 'email', 'updatedAt']) &&
+        isValidId(data.tournamentId) &&
+        isValidOptStr(data, 'mobile', 40) &&
+        isValidOptStr(data, 'email', 200) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuction(data) {
+      return data.keys().hasAll(['tournamentId', 'status', 'mode', 'round', 'currentBidPaise', 'bidCount', 'timerDurationSec', 'timerEndsAtMs', 'timerRemainingMs', 'auctioneerUid', 'updatedAt']) &&
+        data.keys().hasOnly(['tournamentId', 'status', 'mode', 'round', 'currentPlayerId', 'currentPlayerName', 'currentPlayerPhotoUrl', 'currentPlayerRole', 'currentPlayerCategory', 'currentPlayerJersey', 'currentBasePricePaise', 'currentBidPaise', 'highestTeamId', 'highestTeamName', 'highestTeamShortName', 'highestTeamColor', 'highestBidderUid', 'bidCount', 'timerDurationSec', 'timerEndsAtMs', 'timerRemainingMs', 'lastBidId', 'lastBidAtMs', 'lastActionType', 'lastResultPlayerId', 'lastResultPlayerName', 'lastResultTeamName', 'lastResultPricePaise', 'lastResultStatus', 'lastResultAtMs', 'auctioneerUid', 'updatedAt']) &&
+        isValidId(data.tournamentId) &&
+        data.status in ['idle', 'ready', 'bidding', 'paused', 'sold', 'unsold', 'completed'] &&
+        data.mode in ['live', 'draft'] &&
+        data.round is int && data.round >= 1 &&
+        isValidOptStr(data, 'currentPlayerId', 128) &&
+        isValidOptStr(data, 'currentPlayerName', 120) &&
+        isValidOptStr(data, 'currentPlayerPhotoUrl', 1000) &&
+        isValidOptStr(data, 'currentPlayerRole', 60) &&
+        isValidOptStr(data, 'currentPlayerCategory', 60) &&
+        isValidOptInt(data, 'currentPlayerJersey') &&
+        isValidOptInt(data, 'currentBasePricePaise') &&
+        data.currentBidPaise is int && data.currentBidPaise >= 0 &&
+        isValidOptStr(data, 'highestTeamId', 128) &&
+        isValidOptStr(data, 'highestTeamName', 120) &&
+        isValidOptStr(data, 'highestTeamShortName', 12) &&
+        isValidOptStr(data, 'highestTeamColor', 16) &&
+        isValidOptStr(data, 'highestBidderUid', 128) &&
+        data.bidCount is int && data.bidCount >= 0 &&
+        data.timerDurationSec is int && data.timerDurationSec >= 5 && data.timerDurationSec <= 300 &&
+        data.timerEndsAtMs is int && data.timerEndsAtMs >= 0 &&
+        data.timerRemainingMs is int && data.timerRemainingMs >= 0 &&
+        isValidOptStr(data, 'lastBidId', 128) &&
+        isValidOptInt(data, 'lastBidAtMs') &&
+        isValidOptStr(data, 'lastActionType', 60) &&
+        isValidOptStr(data, 'lastResultPlayerId', 128) &&
+        isValidOptStr(data, 'lastResultPlayerName', 120) &&
+        isValidOptStr(data, 'lastResultTeamName', 120) &&
+        isValidOptInt(data, 'lastResultPricePaise') &&
+        isValidOptStr(data, 'lastResultStatus', 20) &&
+        isValidOptInt(data, 'lastResultAtMs') &&
+        data.auctioneerUid is string && data.auctioneerUid.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBid(data) {
+      return data.keys().hasAll(['auctionId', 'tournamentId', 'playerId', 'playerName', 'teamId', 'teamName', 'teamShortName', 'bidderUid', 'bidderName', 'amountPaise', 'incrementPaise', 'status', 'round', 'idempotencyKey', 'createdAt']) &&
+        data.keys().hasOnly(['auctionId', 'tournamentId', 'playerId', 'playerName', 'teamId', 'teamName', 'teamShortName', 'bidderUid', 'bidderName', 'amountPaise', 'incrementPaise', 'status', 'reason', 'round', 'idempotencyKey', 'createdAt']) &&
+        isValidId(data.auctionId) &&
+        isValidId(data.tournamentId) &&
+        isValidId(data.playerId) &&
+        data.playerName is string && data.playerName.size() <= 120 &&
+        isValidId(data.teamId) &&
+        data.teamName is string && data.teamName.size() <= 120 &&
+        data.teamShortName is string && data.teamShortName.size() <= 12 &&
+        isValidId(data.bidderUid) &&
+        data.bidderName is string && data.bidderName.size() <= 120 &&
+        data.amountPaise is int && data.amountPaise >= 0 &&
+        data.incrementPaise is int && data.incrementPaise >= 0 &&
+        data.status in ['accepted', 'rejected', 'reverted'] &&
+        isValidOptStr(data, 'reason', 300) &&
+        data.round is int && data.round >= 1 &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSale(data) {
+      return data.keys().hasAll(['tournamentId', 'auctionId', 'playerId', 'playerName', 'teamId', 'teamName', 'teamShortName', 'basePricePaise', 'salePricePaise', 'round', 'bidCount', 'status', 'soldByUid', 'createdAt']) &&
+        data.keys().hasOnly(['tournamentId', 'auctionId', 'playerId', 'playerName', 'playerRole', 'playerCategory', 'playerPhotoUrl', 'teamId', 'teamName', 'teamShortName', 'basePricePaise', 'salePricePaise', 'round', 'bidCount', 'status', 'soldByUid', 'createdAt']) &&
+        isValidId(data.tournamentId) &&
+        isValidId(data.auctionId) &&
+        isValidId(data.playerId) &&
+        data.playerName is string && data.playerName.size() <= 120 &&
+        isValidOptStr(data, 'playerRole', 60) &&
+        isValidOptStr(data, 'playerCategory', 60) &&
+        isValidOptStr(data, 'playerPhotoUrl', 1000) &&
+        isValidId(data.teamId) &&
+        data.teamName is string && data.teamName.size() <= 120 &&
+        data.teamShortName is string && data.teamShortName.size() <= 12 &&
+        data.basePricePaise is int && data.basePricePaise >= 0 &&
+        data.salePricePaise is int && data.salePricePaise >= 0 &&
+        data.round is int && data.round >= 1 &&
+        data.bidCount is int && data.bidCount >= 0 &&
+        data.status in ['active', 'reverted'] &&
+        isValidId(data.soldByUid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRetention(data) {
+      return data.keys().hasAll(['tournamentId', 'teamId', 'teamName', 'playerId', 'playerName', 'costPaise', 'type', 'createdAt']) &&
+        data.keys().hasOnly(['tournamentId', 'teamId', 'teamName', 'playerId', 'playerName', 'costPaise', 'type', 'createdAt']) &&
+        isValidId(data.tournamentId) &&
+        isValidId(data.teamId) &&
+        data.teamName is string && data.teamName.size() <= 120 &&
+        isValidId(data.playerId) &&
+        data.playerName is string && data.playerName.size() <= 120 &&
+        data.costPaise is int && data.costPaise >= 0 &&
+        data.type in ['retention', 'rtm'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuctionEvent(data) {
+      return data.keys().hasAll(['tournamentId', 'auctionId', 'actionType', 'summary', 'actorUid', 'actorRole', 'isUndo', 'createdAt']) &&
+        data.keys().hasOnly(['tournamentId', 'auctionId', 'actionType', 'summary', 'actorUid', 'actorRole', 'playerId', 'playerName', 'teamId', 'teamName', 'amountPaise', 'isUndo', 'targetEventId', 'createdAt']) &&
+        isValidId(data.tournamentId) &&
+        isValidId(data.auctionId) &&
+        data.actionType is string && data.actionType.size() <= 60 &&
+        data.summary is string && data.summary.size() <= 400 &&
+        isValidId(data.actorUid) &&
+        data.actorRole in ['admin', 'owner'] &&
+        isValidOptStr(data, 'playerId', 128) &&
+        isValidOptStr(data, 'playerName', 120) &&
+        isValidOptStr(data, 'teamId', 128) &&
+        isValidOptStr(data, 'teamName', 120) &&
+        isValidOptInt(data, 'amountPaise') &&
+        data.isUndo is bool &&
+        isValidOptStr(data, 'targetEventId', 128) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMetaSentinel(data) {
+      return data.keys().hasAll(['seeded', 'seededBy', 'seededAt']) &&
+        data.keys().hasOnly(['seeded', 'tournamentId', 'seededBy', 'seededAt']) &&
+        data.seeded is bool &&
+        isValidOptStr(data, 'tournamentId', 128) &&
+        isValidId(data.seededBy) &&
+        data.seededAt is timestamp;
+    }
+
+    function isOwnerOfTeam(teamId) {
+      return isVerified() &&
+        isValidId(teamId) &&
+        exists(/databases/$(database)/documents/teams/$(teamId)) &&
+        get(/databases/$(database)/documents/teams/$(teamId)).data.ownerUid == request.auth.uid;
+    }
+
+    function hasMatchingInvite(emailKey, teamId, tournamentId) {
+      return isVerified() &&
+        isValidId(emailKey) &&
+        exists(/databases/$(database)/documents/ownerInvites/$(emailKey)) &&
+        get(/databases/$(database)/documents/ownerInvites/$(emailKey)).data.email == request.auth.token.email &&
+        get(/databases/$(database)/documents/ownerInvites/$(emailKey)).data.teamId == teamId &&
+        get(/databases/$(database)/documents/ownerInvites/$(emailKey)).data.tournamentId == tournamentId &&
+        (!('status' in get(/databases/$(database)/documents/ownerInvites/$(emailKey)).data) ||
+          get(/databases/$(database)/documents/ownerInvites/$(emailKey)).data.status != 'deactivated');
+    }
+
+    function isValidOwnerBidUpdate(auctionId) {
+      return isValidId(auctionId) &&
+        existing().status == 'bidding' &&
+        incoming().status == 'bidding' &&
+        incoming().tournamentId == existing().tournamentId &&
+        incoming().auctioneerUid == existing().auctioneerUid &&
+        incoming().currentPlayerId == existing().currentPlayerId &&
+        incoming().bidCount == existing().bidCount + 1 &&
+        incoming().highestBidderUid == request.auth.uid &&
+        incoming().highestTeamId is string &&
+        (existing().bidCount == 0 || existing().highestTeamId != incoming().highestTeamId) &&
+        isOwnerOfTeam(incoming().highestTeamId) &&
+        get(/databases/$(database)/documents/teams/$(incoming().highestTeamId)).data.tournamentId == existing().tournamentId &&
+        get(/databases/$(database)/documents/teams/$(incoming().highestTeamId)).data.squadCount < get(/databases/$(database)/documents/teams/$(incoming().highestTeamId)).data.maxSquadSize &&
+        get(/databases/$(database)/documents/teams/$(incoming().highestTeamId)).data.remainingPursePaise >= incoming().currentBidPaise &&
+        (
+          (existing().bidCount == 0 && incoming().currentBidPaise >= existing().currentBasePricePaise) ||
+          (existing().bidCount > 0 && incoming().currentBidPaise > existing().currentBidPaise)
+        ) &&
+        incoming().updatedAt == request.time &&
+        incoming().lastBidId is string &&
+        isValidId(incoming().lastBidId) &&
+        existsAfter(/databases/$(database)/documents/bids/$(incoming().lastBidId)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'currentBidPaise',
+          'highestTeamId',
+          'highestTeamName',
+          'highestTeamShortName',
+          'highestTeamColor',
+          'highestBidderUid',
+          'bidCount',
+          'timerEndsAtMs',
+          'lastBidId',
+          'lastBidAtMs',
+          'lastActionType',
+          'updatedAt'
+        ]);
+    }
+
+    // ---------- Collection Rules ----------
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(uid) && isValidAdminUser(incoming());
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(uid) && isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (incoming().role == 'spectator' && !('assignedTeamId' in incoming()) && !('assignedTournamentId' in incoming())) ||
+          (
+            incoming().role == 'owner' &&
+            'assignedTeamId' in incoming() &&
+            'assignedTournamentId' in incoming() &&
+            hasMatchingInvite(
+              request.auth.token.email.lower().replace('[.@+]', '_'),
+              incoming().assignedTeamId,
+              incoming().assignedTournamentId
+            )
+          )
+        );
+      allow update: if isVerified() && isValidId(uid) && isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            request.auth.uid == uid &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt'])
+          ) ||
+          (
+            request.auth.uid == uid &&
+            incoming().role == 'owner' &&
+            'assignedTeamId' in incoming() &&
+            'assignedTournamentId' in incoming() &&
+            hasMatchingInvite(
+              request.auth.token.email.lower().replace('[.@+]', '_'),
+              incoming().assignedTeamId,
+              incoming().assignedTournamentId
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedTeamId', 'assignedTournamentId', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /ownerInvites/{emailKey} {
+      allow get: if isVerified() && isValidId(emailKey) && (isAdmin() || existing().email == request.auth.token.email);
+      allow list: if isAdmin() || (isVerified() && existing().email == request.auth.token.email);
+      allow create: if isAdmin() && isValidId(emailKey) && isValidOwnerInvite(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(emailKey) && isValidOwnerInvite(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().email == request.auth.token.email &&
+            incoming().linkedUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(emailKey);
+    }
+
+    match /tournaments/{tournamentId} {
+      allow get: if isValidId(tournamentId) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isAdmin() && isValidId(tournamentId) && isValidTournament(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(tournamentId) && isValidTournament(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(tournamentId);
+    }
+
+    match /auctionSettings/{tournamentId} {
+      allow get: if isValidId(tournamentId);
+      allow list: if isAdmin() || existing().tournamentId != '';
+      allow create, update: if isAdmin() && isValidId(tournamentId) && isValidAuctionSettings(incoming()) &&
+        incoming().tournamentId == tournamentId &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(tournamentId);
+    }
+
+    match /teams/{teamId} {
+      allow get: if isValidId(teamId);
+      allow list: if isAdmin() || existing().tournamentId != '';
+      allow create: if isAdmin() && isValidId(teamId) && isValidTeam(incoming()) &&
+        existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(teamId) && isValidTeam(incoming()) &&
+        incoming().tournamentId == existing().tournamentId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUid == '' &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt']) &&
+            hasMatchingInvite(
+              request.auth.token.email.replace('[.@+]', '_').lower(),
+              teamId,
+              existing().tournamentId
+            )
+          )
+        );
+      allow delete: if isAdmin() && isValidId(teamId);
+    }
+
+    match /teamPrivate/{teamId} {
+      allow get: if isVerified() && isValidId(teamId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && existing().ownerUid == request.auth.uid);
+      allow create, update: if isAdmin() && isValidId(teamId) && isValidTeamPrivate(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(teamId);
+    }
+
+    match /players/{playerId} {
+      allow get: if isValidId(playerId);
+      allow list: if isAdmin() || existing().tournamentId != '';
+      allow create: if isAdmin() && isValidId(playerId) && isValidPlayer(incoming()) &&
+        existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(playerId) && isValidPlayer(incoming()) &&
+        incoming().tournamentId == existing().tournamentId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(playerId);
+    }
+
+    match /playerCategories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if isAdmin() || existing().tournamentId != '';
+      allow create: if isAdmin() && isValidId(categoryId) && isValidPlayerCategory(incoming()) &&
+        existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(categoryId) && isValidPlayerCategory(incoming()) &&
+        incoming().tournamentId == existing().tournamentId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    match /playerPrivate/{playerId} {
+      allow get: if isAdmin() && isValidId(playerId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(playerId) && isValidPlayerPrivate(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(playerId);
+    }
+
+    match /auctions/{auctionId} {
+      allow get: if isValidId(auctionId);
+      allow list: if isAdmin() || existing().tournamentId != '';
+      allow create: if isAdmin() && isValidId(auctionId) && isValidAuction(incoming()) &&
+        existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(auctionId) && isValidAuction(incoming()) && (
+        (isAdmin() && incoming().tournamentId == existing().tournamentId && incoming().updatedAt == request.time) ||
+        isValidOwnerBidUpdate(auctionId)
+      );
+      allow delete: if isAdmin() && isValidId(auctionId);
+    }
+
+    match /bids/{bidId} {
+      allow get: if isValidId(bidId) && (isAdmin() || existing().status == 'accepted' || (isSignedIn() && existing().bidderUid == request.auth.uid));
+      allow list: if isAdmin() || existing().status == 'accepted' || (isSignedIn() && existing().bidderUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(bidId) && isValidBid(incoming()) &&
+        incoming().bidderUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/auctions/$(incoming().auctionId)) &&
+        (
+          isAdmin() ||
+          (isOwnerOfTeam(incoming().teamId) && incoming().status in ['accepted', 'rejected'])
+        );
+      // Immutable bid log: only admin may mark status as reverted on undo; never delete
+      allow update: if isAdmin() && isValidId(bidId) && isValidBid(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reason']);
+      allow delete: if false;
+    }
+
+    match /sales/{saleId} {
+      allow get: if isValidId(saleId);
+      allow list: if isAdmin() || existing().tournamentId != '';
+      allow create: if isAdmin() && isValidId(saleId) && isValidSale(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(saleId) && isValidSale(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if false;
+    }
+
+    match /retentions/{retentionId} {
+      allow get: if isValidId(retentionId);
+      allow list: if isAdmin() || existing().tournamentId != '';
+      allow create: if isAdmin() && isValidId(retentionId) && isValidRetention(incoming()) &&
+        incoming().createdAt == request.time;
+      allow delete: if isAdmin() && isValidId(retentionId);
+    }
+
+    match /auctionEvents/{eventId} {
+      allow get: if isVerified() && isValidId(eventId) && (isAdmin() || existing().actorUid == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && existing().actorUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(eventId) && isValidAuctionEvent(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (
+          (isAdmin() && incoming().actorRole == 'admin') ||
+          (incoming().actorRole == 'owner' && incoming().teamId is string && isOwnerOfTeam(incoming().teamId))
+        );
+      allow update, delete: if false;
+    }
+
+    match /meta/{docId} {
+      allow get: if isValidId(docId);
+      allow create, update: if isAdmin() && isValidId(docId) && isValidMetaSentinel(incoming()) &&
+        incoming().seededAt == request.time;
+      allow delete: if false;
+    }
+  }
+}
